@@ -123,6 +123,18 @@ STABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
 KV_LINE_RE = re.compile(r'^\s*([A-Z0-9_]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s#]*))')
 MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 BT_DEVICE_LINE_RE = re.compile(r"^Device\s+((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})\s*(.*)$")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def summarize_error(out: str, err: str, fallback: str) -> str:
+    """Strip ANSI codes and return the most relevant concise error line for mobile display."""
+    combined = ANSI_RE.sub("", f"{err}\n{out}")
+    lines = [ln.strip() for ln in combined.splitlines() if ln.strip()]
+    for ln in reversed(lines):
+        low = ln.lower()
+        if any(tok in low for tok in ("failed", "error", "[err", "unavailable", "denied", "not available", "timeout")):
+            return ln[:180]
+    return (lines[-1][:180] if lines else fallback)
 
 
 def parse_shell_kv(path: pathlib.Path) -> Dict[str, str]:
@@ -628,7 +640,7 @@ class SurroundBackend:
             pair_script = str(self.repo_dir / "scripts" / "pair-speaker.sh")
             rc, out, err = self.runner([pair_script, "--mac", mac_u, ch])
             if rc != 0:
-                return {"ok": False, "error": (err or out).strip() or f"Pairing failed (exit {rc})"}
+                return {"ok": False, "error": summarize_error(out, err, f"Pairing failed (exit {rc})")}
 
             apply_script = str(self.repo_dir / "scripts" / "apply-audio.sh")
             arc, aout, aerr = self.runner([apply_script, "--render-pipewire", "--restart-pipewire"])

@@ -71,9 +71,9 @@ def set_kv(content: str, section: str, key: str, value: str) -> str:
 
 text = set_kv(text, "General", "ControllerMode", "bredr")
 text = set_kv(text, "General", "FastConnectable", "true")
-text = set_kv(text, "General", "ReconnectAttempts", "7")
-text = set_kv(text, "General", "ReconnectIntervals", "1,2,4,8,16,32,64")
 text = set_kv(text, "Policy", "AutoEnable", "true")
+text = set_kv(text, "Policy", "ReconnectAttempts", "7")
+text = set_kv(text, "Policy", "ReconnectIntervals", "1,2,4,8,16,32,64")
 text = set_kv(text, "Policy", "ReconnectUUIDs", "0000110b-0000-1000-8000-00805f9b34fb")
 
 path.write_text(text, encoding="utf-8")
@@ -94,6 +94,7 @@ if [[ "${WP_VER%%.*}" -eq 0 && "${WP_MINOR:-5}" -lt 5 ]]; then
 -- Managed by airplay-surround (WirePlumber 0.4 format)
 -- A2DP source only (connect to remote a2dp_sink speakers), plain SBC only, no SBC-XQ, no HFP/HSP.
 bluez_monitor.properties = {
+  ["with-logind"] = false,
   ["bluez5.roles"] = "[ a2dp_sink ]",
   ["bluez5.codecs"] = "[ sbc ]",
   ["bluez5.enable-sbc-xq"] = false,
@@ -119,6 +120,13 @@ else
   mkdir -p "$WP_DIR"
   cat > "${WP_DIR}/51-airplay-surround-bluez.conf" <<EOF
 # Managed by airplay-surround (WirePlumber 0.5+ format)
+# Disable seat-monitoring so Bluetooth A2DP endpoints register on headless Pi (linger, no desktop seat).
+wireplumber.profiles = {
+  main = {
+    monitor.bluez.seat-monitoring = disabled
+  }
+}
+
 # A2DP source only (connect to remote a2dp_sink speakers), plain SBC only, no SBC-XQ, no HFP/HSP.
 monitor.bluez.properties = {
   bluez5.roles = [ a2dp_sink ]

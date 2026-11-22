@@ -566,6 +566,7 @@
       pairBtn.addEventListener("click", async () => {
         pairBtn.disabled = true;
         pairBtn.textContent = "Pairing...";
+        $("pair-error").classList.add("hidden");
         try {
           await api("/api/bluetooth/pair", { method: "POST", body: JSON.stringify({ channel: selectedPairSlot, mac: dev.mac }) });
           showToast(`Paired ${selectedPairSlot}`);
@@ -574,7 +575,9 @@
           await refresh();
           renderScanResults();
         } catch (err) {
-          showToast(`Pairing failed: ${err.message}`);
+          $("pair-error").textContent = `Could not pair ${selectedPairSlot}: ${err.message}`;
+          $("pair-error").classList.remove("hidden");
+          showToast(`Pairing failed — see error above`);
           pairBtn.disabled = false;
           pairBtn.textContent = `Pair ${selectedPairSlot}`;
         }

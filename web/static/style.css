@@ -937,13 +937,30 @@ input[type="range"]::-moz-range-thumb {
   left: 50%;
   bottom: calc(76px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
-  padding: 8px 14px;
-  border-radius: 999px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 10px 14px;
+  border-radius: 10px;
   background: var(--well);
   border: 1px solid var(--border-hi);
   color: var(--text);
   font-size: var(--t-xs);
   font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  white-space: normal;
+  word-break: break-word;
   z-index: 60;
-  white-space: nowrap;
+}
+
+.error-banner {
+  margin-top: var(--s3);
+  padding: 10px var(--s3);
+  border-radius: var(--r-ctrl);
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.38);
+  color: var(--danger);
+  font-size: var(--t-xs);
+  line-height: 1.45;
+  word-break: break-word;
 }
