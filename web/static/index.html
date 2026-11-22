@@ -3,43 +3,38 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#060911" />
+  <meta name="theme-color" content="#0d0f12" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Surround" />
-  <title>AirPlay Surround Studio</title>
+  <title>Surround Speakers</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
-  <div class="ambient-bg" aria-hidden="true"></div>
-
   <main class="app">
-    <!-- Top Header -->
+    <!-- Header -->
     <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <span></span><span></span><span></span><span></span>
-        </div>
-        <div>
-          <h1 id="airplay-title">Surround Speakers</h1>
-          <p class="subtitle" id="host-meta">Connecting to receiver...</p>
-        </div>
+      <div class="topbar-title">
+        <h1 id="airplay-title">Surround Speakers</h1>
+        <p class="subtitle" id="host-meta">pi5-surround.local</p>
       </div>
-      <div class="pill" id="airplay-pill">
-        <span class="dot"></span>
+      <div class="status-chip" id="airplay-pill">
+        <span class="status-dot"></span>
         <span id="airplay-state">Idle</span>
       </div>
     </header>
 
     <!-- PIN Gate -->
-    <section id="pin-gate" class="card glass hidden">
-      <h2>Unlock Receiver</h2>
-      <p class="muted small">Enter your PIN to access surround, EQ, and Bluetooth controls.</p>
-      <form id="pin-form" class="pin-row">
-        <input id="pin-input" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Enter PIN" required />
+    <section id="pin-gate" class="card hidden">
+      <div class="card-head">
+        <h2>PIN Required</h2>
+      </div>
+      <p class="help-text">Enter your PIN to access receiver settings.</p>
+      <form id="pin-form" class="inline-form">
+        <input id="pin-input" type="password" inputmode="numeric" autocomplete="current-password" placeholder="PIN" required />
         <button type="submit" class="btn primary">Unlock</button>
       </form>
       <p id="pin-error" class="error-text hidden"></p>
@@ -50,117 +45,81 @@
 
       <!-- ==================== TAB 1: ROOM ==================== -->
       <section class="tab-panel active" id="tab-room" data-tab="room">
-        <!-- Interactive Surround Room Visualization -->
-        <article class="card glass hero-room">
+        <!-- Room Stage Diagram + Selected Speaker Inspector -->
+        <article class="card">
           <div class="card-head">
-            <div>
-              <h2>Surround Stage</h2>
-              <p class="muted tiny" id="room-subtitle">Tap any KALLSUP speaker to inspect or beep</p>
-            </div>
-            <div class="head-badges">
-              <span class="mini-badge" id="speaker-count">0/4</span>
-              <span class="mini-badge accent" id="active-eq-badge">EQ On</span>
-            </div>
+            <h2>Room</h2>
+            <span class="meta-mono" id="speaker-count">0/4 connected</span>
           </div>
 
           <div class="room-stage-wrap">
-            <svg id="room-svg" viewBox="0 0 360 310" class="room-svg" role="img" aria-label="Interactive surround speaker room layout">
-              <defs>
-                <radialGradient id="proj-glow" cx="50%" cy="0%" r="85%">
-                  <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.28"/>
-                  <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.06"/>
-                  <stop offset="100%" stop-color="#060911" stop-opacity="0"/>
-                </radialGradient>
-                <radialGradient id="wave-front" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.45"/>
-                  <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
-                </radialGradient>
-                <radialGradient id="wave-rear" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.45"/>
-                  <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
-                </radialGradient>
-                <radialGradient id="sweet-spot-grad" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stop-color="#34d399" stop-opacity="0.34"/>
-                  <stop offset="65%" stop-color="#38bdf8" stop-opacity="0.10"/>
-                  <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
-                </radialGradient>
-                <filter id="soft-glow" x="-30%" y="-30%" width="160%" height="160%">
-                  <feGaussianBlur stdDeviation="3" result="blur"/>
-                  <feMerge>
-                    <feMergeNode in="blur"/>
-                    <feMergeNode in="SourceGraphic"/>
-                  </feMerge>
-                </filter>
-              </defs>
-
-              <!-- Room Floor & Architectural Grid -->
-              <rect x="20" y="16" width="320" height="278" rx="18" class="svg-room-floor"/>
-              <g class="svg-grid" opacity="0.22">
-                <line x1="100" y1="16" x2="100" y2="294"/>
-                <line x1="180" y1="16" x2="180" y2="294"/>
-                <line x1="260" y1="16" x2="260" y2="294"/>
-                <line x1="20" y1="86" x2="340" y2="86"/>
-                <line x1="20" y1="156" x2="340" y2="156"/>
-                <line x1="20" y1="226" x2="340" y2="226"/>
+            <svg id="room-svg" viewBox="0 0 360 300" class="room-svg" role="img" aria-label="Room surround speaker layout">
+              <!-- Room Perimeter & Subtle Architectural Grid -->
+              <rect x="24" y="20" width="312" height="260" rx="12" class="svg-room-floor"/>
+              <g class="svg-grid">
+                <line x1="102" y1="20" x2="102" y2="280"/>
+                <line x1="180" y1="20" x2="180" y2="280"/>
+                <line x1="258" y1="20" x2="258" y2="280"/>
+                <line x1="24" y1="85" x2="336" y2="85"/>
+                <line x1="24" y1="150" x2="336" y2="150"/>
+                <line x1="24" y1="215" x2="336" y2="215"/>
               </g>
 
-              <!-- Projector Light Cone & Screen -->
-              <polygon points="105,28 255,28 310,210 50,210" fill="url(#proj-glow)"/>
-              <rect x="98" y="22" width="164" height="7" rx="3.5" class="svg-screen" filter="url(#soft-glow)"/>
-              <text x="180" y="42" text-anchor="middle" class="svg-label-dim">PROJECTOR SCREEN</text>
+              <!-- Screen Bar -->
+              <rect x="116" y="27" width="128" height="4" rx="2" class="svg-screen"/>
+              <text x="180" y="42" text-anchor="middle" class="svg-caption">SCREEN</text>
 
-              <!-- Dynamic Dispersion Cones (populated/updated via JS) -->
+              <!-- Dynamic Dispersion Arcs & Distance Rays -->
               <g id="svg-cones"></g>
-
-              <!-- Acoustic Distance Lines to Seat -->
               <g id="svg-rays" class="svg-rays"></g>
 
-              <!-- Sweet Spot & Acoustic Balance Halo -->
+              <!-- Seating & Acoustic Balance Indicator -->
               <g id="svg-sweetspot">
-                <circle id="svg-balance-halo" cx="180" cy="176" r="46" fill="url(#sweet-spot-grad)"/>
-                <!-- Stylized Cinema Sofa -->
-                <rect x="142" y="164" width="76" height="26" rx="8" class="svg-sofa-base"/>
-                <rect x="136" y="168" width="10" height="20" rx="4" class="svg-sofa-arm"/>
-                <rect x="214" y="168" width="10" height="20" rx="4" class="svg-sofa-arm"/>
-                <rect x="148" y="184" width="64" height="8" rx="4" class="svg-sofa-back"/>
-                <circle id="svg-listener-dot" cx="180" cy="175" r="4" class="svg-listener-dot"/>
-                <text id="svg-seat-label" x="180" y="206" text-anchor="middle" class="svg-label-dim">SWEET SPOT</text>
+                <circle id="svg-balance-halo" cx="180" cy="166" r="34" class="svg-balance-ring"/>
+                <rect x="148" y="156" width="64" height="20" rx="5" class="svg-sofa-base"/>
+                <rect x="143" y="159" width="7" height="16" rx="3" class="svg-sofa-arm"/>
+                <rect x="210" y="159" width="7" height="16" rx="3" class="svg-sofa-arm"/>
+                <rect x="152" y="172" width="56" height="6" rx="3" class="svg-sofa-back"/>
+                <circle cx="180" cy="166" r="3" class="svg-listener-dot"/>
               </g>
 
-              <!-- Room Dimension Labels -->
-              <text id="svg-dim-w" x="180" y="287" text-anchor="middle" class="svg-dim-text">3.6 m</text>
-              <text id="svg-dim-l" x="331" y="158" text-anchor="middle" transform="rotate(-90 331 158)" class="svg-dim-text">4.2 m</text>
+              <!-- Room Dimensions -->
+              <text id="svg-dim-w" x="180" y="272" text-anchor="middle" class="svg-dim">3.6 m</text>
+              <text id="svg-dim-l" x="328" y="150" text-anchor="middle" transform="rotate(-90 328 150)" class="svg-dim">4.2 m</text>
 
-              <!-- 4 Interactive KALLSUP Speaker Nodes (rendered via JS) -->
+              <!-- 4 Interactive Speaker Nodes -->
               <g id="svg-speakers"></g>
             </svg>
           </div>
 
-          <!-- Selected Speaker Quick-Inspector -->
-          <div class="inspector" id="speaker-inspector">
-            <div class="inspector-top">
-              <div>
-                <span class="inspector-ch" id="insp-ch">FL</span>
-                <span class="inspector-name" id="insp-name">Front Left</span>
-                <span class="inspector-dist mono muted" id="insp-dist">2.4 m · 7.0 ms air</span>
+          <!-- Selected Speaker Inspector -->
+          <div class="well inspector" id="speaker-inspector">
+            <div class="inspector-head">
+              <div class="inspector-id">
+                <span class="ch-tag" id="insp-ch">FL</span>
+                <div>
+                  <div class="inspector-name" id="insp-name">Front Left</div>
+                  <div class="meta-mono" id="insp-dist">2.46 m · 7.2 ms</div>
+                </div>
               </div>
-              <div class="inspector-btns">
-                <button type="button" id="insp-beep-btn" class="btn small">Beep</button>
-                <button type="button" id="insp-pair-btn" class="btn small">Pair</button>
+              <div class="btn-group">
+                <button type="button" id="insp-beep-btn" class="btn sm">Beep</button>
+                <button type="button" id="insp-pair-btn" class="btn sm">Replace</button>
               </div>
             </div>
-            <div class="inspector-sliders">
-              <div class="mini-slider">
-                <div class="label-row compact">
-                  <span>Trim</span>
-                  <output id="insp-trim-val" class="mono">0.0 dB</output>
+
+            <div class="two-col">
+              <div class="slider-field">
+                <div class="field-head">
+                  <label for="insp-trim">Trim</label>
+                  <output id="insp-trim-val" class="meta-mono">0.0 dB</output>
                 </div>
                 <input id="insp-trim" type="range" min="-12" max="6" step="0.5" value="0" />
               </div>
-              <div class="mini-slider">
-                <div class="label-row compact">
-                  <span>Delay</span>
-                  <output id="insp-delay-val" class="mono">0 ms</output>
+              <div class="slider-field">
+                <div class="field-head">
+                  <label for="insp-delay">Delay</label>
+                  <output id="insp-delay-val" class="meta-mono">0 ms</output>
                 </div>
                 <input id="insp-delay" type="range" min="0" max="150" step="1" value="0" />
               </div>
@@ -168,87 +127,86 @@
           </div>
         </article>
 
-        <!-- Master Volume & Mute -->
-        <article class="card glass">
+        <!-- Master Output -->
+        <article class="card">
           <div class="card-head">
-            <h2>Master Output</h2>
-            <div class="vol-actions">
-              <button type="button" id="vol-down-btn" class="icon-btn" aria-label="Volume down 5%">−5</button>
-              <button type="button" id="mute-btn" class="btn small">Mute</button>
-              <button type="button" id="vol-up-btn" class="icon-btn" aria-label="Volume up 5%">+5</button>
+            <h2>Master Volume</h2>
+            <div class="btn-group">
+              <button type="button" id="vol-down-btn" class="btn sm" aria-label="Decrease volume 5%">−5</button>
+              <button type="button" id="mute-btn" class="btn sm">Mute</button>
+              <button type="button" id="vol-up-btn" class="btn sm" aria-label="Increase volume 5%">+5</button>
             </div>
           </div>
-          <div class="vol-readout">
-            <output id="master-volume-val" class="big-num">75%</output>
-            <span id="master-db-val" class="muted mono">-2.5 dB</span>
+
+          <div class="volume-row">
+            <output id="master-volume-val" class="volume-num">75%</output>
+            <span id="master-db-val" class="meta-mono">-2.5 dB</span>
           </div>
-          <input id="master-volume" type="range" min="0" max="100" step="1" value="75" class="slider-accent" />
+          <input id="master-volume" type="range" min="0" max="100" step="1" value="75" />
         </article>
 
-        <!-- Rear Surround Balance -->
-        <article class="card glass">
+        <!-- Rear Surround Level -->
+        <article class="card">
           <div class="card-head">
-            <h2>Rear Surround Level</h2>
-            <output class="mono" id="rear-gain-val">0.0 dB</output>
+            <h2>Rear Level</h2>
+            <output class="meta-mono" id="rear-gain-val">0.0 dB</output>
           </div>
-          <div class="segmented" role="group" aria-label="Rear surround presets">
+
+          <div class="segmented" role="group" aria-label="Rear level presets">
             <button type="button" class="seg-btn" data-rear="quiet">Quiet</button>
             <button type="button" class="seg-btn active" data-rear="medium">Medium</button>
             <button type="button" class="seg-btn" data-rear="loud">Loud</button>
           </div>
-          <div class="control-block">
+
+          <div class="slider-field mt-12">
             <input id="rear-gain-slider" type="range" min="-12" max="6" step="0.5" value="0" />
-            <div class="range-ticks">
-              <span>-12 dB (Front focus)</span>
+            <div class="tick-row">
+              <span>-12 dB</span>
               <span>0 dB</span>
-              <span>+6 dB (Immersive)</span>
+              <span>+6 dB</span>
             </div>
           </div>
         </article>
 
-        <!-- Room Geometry Settings -->
-        <details class="card glass collapsible">
+        <!-- Room Dimensions -->
+        <details class="card collapsible">
           <summary>
-            <span>Room Geometry &amp; Seating</span>
-            <span class="muted small" id="room-dim-summary">3.6 × 4.2 m</span>
+            <span>Room Dimensions</span>
+            <span class="meta-mono" id="room-dim-summary">3.6 × 4.2 m</span>
           </summary>
-          <div class="collapsible-body">
-            <p class="muted small">Adjust your room size and sofa position to update the room visualizer and optionally calculate speed-of-sound delay offsets.</p>
-            <div class="control-block">
-              <div class="label-row compact">
-                <label for="room-width">Room Width</label>
-                <output id="room-width-val" class="mono">3.6 m</output>
+          <div class="collapsible-body stack-12">
+            <div class="slider-field">
+              <div class="field-head">
+                <label for="room-width">Width</label>
+                <output id="room-width-val" class="meta-mono">3.6 m</output>
               </div>
               <input id="room-width" type="range" min="1.5" max="10" step="0.1" value="3.6" />
             </div>
-            <div class="control-block">
-              <div class="label-row compact">
-                <label for="room-length">Room Length</label>
-                <output id="room-length-val" class="mono">4.2 m</output>
+            <div class="slider-field">
+              <div class="field-head">
+                <label for="room-length">Length</label>
+                <output id="room-length-val" class="meta-mono">4.2 m</output>
               </div>
               <input id="room-length" type="range" min="1.5" max="12" step="0.1" value="4.2" />
             </div>
-            <div class="control-block">
-              <div class="label-row compact">
-                <label for="seat-depth">Sofa Distance from Screen</label>
-                <output id="seat-depth-val" class="mono">58%</output>
+            <div class="slider-field">
+              <div class="field-head">
+                <label for="seat-depth">Listening Position</label>
+                <output id="seat-depth-val" class="meta-mono">58%</output>
               </div>
               <input id="seat-depth" type="range" min="25" max="85" step="1" value="58" />
             </div>
-            <button type="button" id="calc-room-delays-btn" class="btn small full-w">Estimate Delays from Room Geometry</button>
+            <button type="button" id="calc-room-delays-btn" class="btn full-w">Set Delays from Room Size</button>
           </div>
         </details>
       </section>
 
       <!-- ==================== TAB 2: EQ ==================== -->
       <section class="tab-panel" id="tab-eq" data-tab="eq">
-        <!-- Live Bode Frequency Response Curve -->
-        <article class="card glass">
+        <!-- Frequency Response Graph -->
+        <article class="card">
           <div class="card-head">
-            <div>
-              <h2>KALLSUP Parametric EQ</h2>
-              <p class="muted tiny">PipeWire 6-stage biquad DSP · 1.8&Prime; 3W driver tuning</p>
-            </div>
+            <h2>Equaliser</h2>
             <label class="switch" title="Enable or bypass EQ">
               <input type="checkbox" id="eq-enabled" checked />
               <span class="switch-track"></span>
@@ -256,106 +214,95 @@
           </div>
 
           <div class="eq-graph-wrap">
-            <svg id="eq-svg" viewBox="0 0 360 165" class="eq-svg" role="img" aria-label="6-band parametric EQ frequency response curve">
-              <defs>
-                <linearGradient id="eq-fill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34"/>
-                  <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02"/>
-                </linearGradient>
-              </defs>
+            <svg id="eq-svg" viewBox="0 0 360 160" class="eq-svg" role="img" aria-label="Parametric EQ frequency response">
               <g id="eq-grid"></g>
-              <!-- Natural IKEA KALLSUP response reference curve -->
               <path id="eq-kallsup-ghost" class="eq-ghost-path" d=""/>
-              <!-- Active EQ transfer curve -->
-              <path id="eq-area-path" fill="url(#eq-fill)" d=""/>
+              <path id="eq-area-path" class="eq-area-path" d=""/>
               <path id="eq-curve-path" class="eq-curve-path" d=""/>
-              <!-- HPF vertical marker -->
-              <line id="eq-hpf-line" x1="0" y1="12" x2="0" y2="142" class="eq-hpf-line"/>
+              <line id="eq-hpf-line" x1="0" y1="12" x2="0" y2="136" class="eq-hpf-line"/>
               <g id="eq-handles"></g>
             </svg>
             <div class="eq-legend">
-              <span><i class="swatch cyan"></i>Active DSP Curve</span>
-              <span><i class="swatch amber"></i>HPF Cutoff</span>
-              <label class="checkbox-label tiny">
+              <span class="legend-item"><i class="swatch accent"></i>EQ Curve</span>
+              <span class="legend-item"><i class="swatch muted"></i>HPF</span>
+              <label class="check-inline">
                 <input type="checkbox" id="eq-show-ghost" checked />
-                Show KALLSUP raw acoustics
+                KALLSUP raw curve
               </label>
             </div>
           </div>
 
-          <div class="eq-apply-bar">
-            <span id="eq-dirty-badge" class="muted small">Synced with PipeWire</span>
-            <div class="eq-apply-btns">
-              <button type="button" id="eq-auto-preamp-btn" class="btn small">Auto Headroom</button>
-              <button type="button" id="eq-apply-btn" class="btn primary small">Apply EQ</button>
+          <div class="bar-between mt-12">
+            <span id="eq-dirty-badge" class="meta-mono">Applied</span>
+            <div class="btn-group">
+              <button type="button" id="eq-auto-preamp-btn" class="btn sm">Auto Preamp</button>
+              <button type="button" id="eq-apply-btn" class="btn sm primary">Apply EQ</button>
             </div>
           </div>
         </article>
 
-        <!-- Curated IKEA KALLSUP Presets -->
-        <article class="card glass">
+        <!-- KALLSUP Profiles -->
+        <article class="card">
           <div class="card-head">
-            <h2>IKEA KALLSUP Profiles</h2>
-            <span class="muted tiny" id="eq-preset-name">KALLSUP Cinema</span>
+            <h2>KALLSUP Profiles</h2>
+            <span class="meta-mono" id="eq-preset-name">KALLSUP Cinema</span>
           </div>
-          <div id="eq-presets-grid" class="preset-grid">
-            <!-- Populated from /api/status eq_presets -->
-          </div>
-          <p id="eq-preset-desc" class="preset-note"></p>
+          <div id="eq-presets-grid" class="preset-grid"></div>
+          <p id="eq-preset-desc" class="note-box mt-12"></p>
         </article>
 
-        <!-- Protective HPF & Preamp -->
-        <article class="card glass">
+        <!-- High-Pass Filter & Preamp -->
+        <article class="card">
           <div class="card-head">
-            <h2>Driver Protection &amp; Headroom</h2>
-            <label class="checkbox-label">
+            <h2>Filter &amp; Headroom</h2>
+            <label class="check-inline">
               <input type="checkbox" id="eq-hpf-enabled" checked />
-              HPF Active
+              High-Pass
             </label>
           </div>
-          <div class="control-block">
-            <div class="label-row compact">
-              <label for="eq-hpf-hz">High-Pass Cutoff (protects 1.8&Prime; cone from sub-bass)</label>
-              <output id="eq-hpf-hz-val" class="mono">105 Hz</output>
+          <div class="stack-12">
+            <div class="slider-field">
+              <div class="field-head">
+                <label for="eq-hpf-hz">High-Pass Cutoff</label>
+                <output id="eq-hpf-hz-val" class="meta-mono">105 Hz</output>
+              </div>
+              <input id="eq-hpf-hz" type="range" min="60" max="180" step="5" value="105" />
             </div>
-            <input id="eq-hpf-hz" type="range" min="60" max="180" step="5" value="105" />
-          </div>
-          <div class="control-block">
-            <div class="label-row compact">
-              <label for="eq-preamp">Preamp Headroom (prevents SBC clipping)</label>
-              <output id="eq-preamp-val" class="mono">-3.5 dB</output>
+            <div class="slider-field">
+              <div class="field-head">
+                <label for="eq-preamp">Preamp Trim</label>
+                <output id="eq-preamp-val" class="meta-mono">-3.5 dB</output>
+              </div>
+              <input id="eq-preamp" type="range" min="-12" max="0" step="0.5" value="-3.5" />
             </div>
-            <input id="eq-preamp" type="range" min="-12" max="0" step="0.5" value="-3.5" />
           </div>
         </article>
 
-        <!-- 5 Parametric EQ Bands -->
-        <article class="card glass">
+        <!-- 5 Parametric Bands -->
+        <article class="card">
           <div class="card-head">
-            <h2>5-Band Shaping</h2>
-            <button type="button" id="eq-reset-bands-btn" class="btn small">Zero Bands</button>
+            <h2>Bands</h2>
+            <button type="button" id="eq-reset-bands-btn" class="btn sm">Reset</button>
           </div>
-          <div id="eq-bands-list" class="eq-bands-list">
-            <!-- Populated dynamically -->
-          </div>
+          <div id="eq-bands-list" class="stack-12"></div>
         </article>
       </section>
 
-      <!-- ==================== TAB 3: SYNC & ENGINE ==================== -->
+      <!-- ==================== TAB 3: SYNC ==================== -->
       <section class="tab-panel" id="tab-sync" data-tab="sync">
         <!-- Lip-Sync Offset -->
-        <article class="card glass">
+        <article class="card">
           <div class="card-head">
-            <h2>Apple TV Lip-Sync</h2>
-            <output class="mono big-pill" id="lipsync-val">-200 ms</output>
+            <h2>Lip-Sync Offset</h2>
+            <output class="meta-mono accent-text" id="lipsync-val">-200 ms</output>
           </div>
-          <p class="muted small">Negative values advance AirPlay audio to compensate for Bluetooth SBC delay. Brief AirPlay pause on apply.</p>
+          <p class="help-text">Negative advances AirPlay audio to compensate for Bluetooth delay.</p>
 
           <div class="sync-viz" aria-hidden="true">
-            <div class="sync-track">
-              <span class="sync-tag">Audio Early</span>
-              <span class="sync-center">0 ms</span>
-              <span class="sync-tag">Audio Late</span>
+            <div class="tick-row">
+              <span>-300 ms</span>
+              <span>0 ms</span>
+              <span>+300 ms</span>
             </div>
             <div class="sync-bar">
               <div class="sync-zero"></div>
@@ -364,119 +311,116 @@
           </div>
 
           <input id="lipsync" type="range" min="-300" max="300" step="10" value="-200" />
-          <div class="nudge-row">
-            <button type="button" class="btn small" data-sync-nudge="-50">-50 ms</button>
-            <button type="button" class="btn small" data-sync-nudge="-10">-10 ms</button>
-            <button type="button" class="btn small" data-sync-nudge="10">+10 ms</button>
-            <button type="button" class="btn small" data-sync-nudge="50">+50 ms</button>
+          <div class="four-col mt-12">
+            <button type="button" class="btn sm" data-sync-nudge="-50">-50</button>
+            <button type="button" class="btn sm" data-sync-nudge="-10">-10</button>
+            <button type="button" class="btn sm" data-sync-nudge="10">+10</button>
+            <button type="button" class="btn sm" data-sync-nudge="50">+50</button>
           </div>
         </article>
 
         <!-- Stereo -> Quad Upmix -->
-        <article class="card glass">
+        <article class="card">
           <div class="card-head">
-            <h2>Stereo → Quad Upmix</h2>
-            <span class="muted tiny mono" id="upmix-mode-label">PSD</span>
+            <h2>Upmix</h2>
+            <span class="meta-mono" id="upmix-mode-label">PSD</span>
           </div>
-          <div class="segmented" role="group" aria-label="Upmix engine">
+          <div class="segmented two" role="group" aria-label="Upmix engine">
             <button type="button" class="seg-btn active" data-upmix="psd">PipeWire PSD</button>
             <button type="button" class="seg-btn" data-upmix="filter-chain">L−R Matrix</button>
           </div>
-          <div class="control-block">
-            <div class="label-row compact">
-              <label for="upmix-rear-delay">Rear Ambient Delay (Haas depth)</label>
-              <output id="upmix-rear-delay-val" class="mono">15 ms</output>
+          <div class="slider-field mt-12">
+            <div class="field-head">
+              <label for="upmix-rear-delay">Rear Delay</label>
+              <output id="upmix-rear-delay-val" class="meta-mono">15 ms</output>
             </div>
             <input id="upmix-rear-delay" type="range" min="0" max="40" step="1" value="15" />
           </div>
         </article>
 
-        <!-- Per-Speaker Alignment Matrix -->
-        <article class="card glass">
+        <!-- Per-Speaker Delays & Trims -->
+        <article class="card">
           <div class="card-head">
-            <h2>Speaker Delay &amp; Trim</h2>
-            <button type="button" id="apply-delays-btn" class="btn primary small">Apply Delays</button>
+            <h2>Channel Alignment</h2>
+            <button type="button" id="apply-delays-btn" class="btn sm primary">Apply Delays</button>
           </div>
-          <p class="muted small">Level trims apply immediately. Delays align faster speakers to the slowest and reload PipeWire loopbacks.</p>
-          <div id="speaker-tuning" class="tuning-list"></div>
+          <div id="speaker-tuning" class="stack-12"></div>
         </article>
 
-        <!-- Bluetooth Stability & AirPlay Identity -->
-        <article class="card glass">
-          <h2>Bluetooth Buffer Stability</h2>
-          <div id="stability-grid" class="stability-grid"></div>
-          <p id="stability-desc" class="preset-note"></p>
+        <!-- Bluetooth Buffer Profile -->
+        <article class="card">
+          <div class="card-head">
+            <h2>Bluetooth Buffer</h2>
+          </div>
+          <div id="stability-grid" class="segmented"></div>
+          <p id="stability-desc" class="note-box mt-12"></p>
         </article>
 
-        <article class="card glass">
-          <h2>AirPlay 2 Receiver Name</h2>
-          <form id="airplay-name-form" class="pin-row">
+        <!-- AirPlay Receiver Name -->
+        <article class="card">
+          <div class="card-head">
+            <h2>AirPlay Name</h2>
+          </div>
+          <form id="airplay-name-form" class="inline-form">
             <input id="airplay-name-input" type="text" maxlength="48" placeholder="Surround Speakers" required />
-            <button type="submit" class="btn primary small">Rename</button>
+            <button type="submit" class="btn primary">Save</button>
           </form>
         </article>
       </section>
 
-      <!-- ==================== TAB 4: SPEAKERS & SYSTEM ==================== -->
+      <!-- ==================== TAB 4: PAIR & SYSTEM ==================== -->
       <section class="tab-panel" id="tab-system" data-tab="system">
-        <!-- Guided KALLSUP Pairing Wizard -->
-        <article class="card glass">
+        <!-- Guided KALLSUP Pairing -->
+        <article class="card">
           <div class="card-head">
-            <h2>Pair / Replace KALLSUP</h2>
-            <button type="button" id="bt-unpair-btn" class="btn danger small hidden">Forget FL</button>
+            <h2>Pair Speaker</h2>
+            <button type="button" id="bt-unpair-btn" class="btn sm danger hidden">Forget FL</button>
           </div>
           <ol class="pair-steps">
-            <li>Pick the speaker slot (<strong>FL, FR, RL, RR</strong>) below.</li>
-            <li>Hold the speaker's <strong>System</strong> button ~3 s until it chimes &amp; blinks red, then breathes white.</li>
-            <li>Tap <strong>Scan</strong>, then tap the KALLSUP to pair, play an ID chime, and link to PipeWire.</li>
+            <li>Select target slot (FL, FR, RL, RR).</li>
+            <li>Hold System ~3 s until the LED blinks red, then breathes white.</li>
+            <li>Tap Scan, then tap the KALLSUP to pair, chime, and link.</li>
           </ol>
 
-          <div class="segmented quad" id="pair-slot-picker" role="group" aria-label="Target speaker slot">
+          <div class="segmented four" id="pair-slot-picker" role="group" aria-label="Target speaker slot">
             <button type="button" class="seg-btn active" data-slot="FL">FL</button>
             <button type="button" class="seg-btn" data-slot="FR">FR</button>
             <button type="button" class="seg-btn" data-slot="RL">RL</button>
             <button type="button" class="seg-btn" data-slot="RR">RR</button>
           </div>
 
-          <div class="pair-toolbar">
-            <button type="button" id="bt-scan-btn" class="btn primary small">Scan Nearby (8 s)</button>
-            <label class="checkbox-label">
+          <div class="bar-between mt-12">
+            <button type="button" id="bt-scan-btn" class="btn sm primary">Scan (8 s)</button>
+            <label class="check-inline">
               <input type="checkbox" id="bt-show-all" />
-              Show all Bluetooth
+              All devices
             </label>
           </div>
 
-          <div id="bt-scan-results" class="bt-list">
-            <p class="muted small">Tap Scan while the KALLSUP LED is breathing white.</p>
+          <div id="bt-scan-results" class="stack-8 mt-12">
+            <p class="help-text">Tap Scan while the speaker LED is breathing white.</p>
           </div>
         </article>
 
-        <!-- Speaker Status Cards -->
-        <article class="card glass">
+        <!-- Paired Speakers -->
+        <article class="card">
           <div class="card-head">
-            <h2>Paired Speakers</h2>
-            <button type="button" class="btn small" data-action="test_sweep">Beep All 4</button>
+            <h2>Speakers</h2>
+            <button type="button" class="btn sm" data-action="test_sweep">Test All 4</button>
           </div>
           <div class="speaker-grid" id="speaker-grid"></div>
         </article>
 
-        <!-- System Actions & Signal Chain -->
-        <article class="card glass">
-          <h2>System Actions</h2>
-          <div class="signal-strip" id="signal-strip">
-            <span>AirPlay 2</span>
-            <span>→</span>
-            <span id="sig-upmix">PSD Upmix</span>
-            <span>→</span>
-            <span id="sig-eq">6-Band EQ</span>
-            <span>→</span>
-            <span>4× KALLSUP</span>
+        <!-- Receiver Actions -->
+        <article class="card">
+          <div class="card-head">
+            <h2>System</h2>
           </div>
-          <div class="action-row">
+          <div class="two-col">
             <button type="button" class="btn" data-action="reconnect">Reconnect BT</button>
             <button type="button" class="btn" data-action="restart_audio">Restart Audio</button>
-            <button type="button" class="btn danger" data-action="reboot">Reboot Raspberry Pi</button>
           </div>
+          <button type="button" class="btn danger full-w mt-12" data-action="reboot">Reboot Raspberry Pi</button>
         </article>
       </section>
     </div>
@@ -484,22 +428,22 @@
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   </main>
 
-  <!-- Sticky Glass Bottom Navigation -->
-  <nav class="bottom-nav" id="bottom-nav" aria-label="Main navigation">
+  <!-- Bottom Tab Bar -->
+  <nav class="bottom-nav" id="bottom-nav" aria-label="Navigation">
     <button type="button" class="nav-btn active" data-go-tab="room">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="7.5" cy="7.5" r="1.4" fill="currentColor"/><circle cx="16.5" cy="7.5" r="1.4" fill="currentColor"/><circle cx="7.5" cy="16.5" r="1.4" fill="currentColor"/><circle cx="16.5" cy="16.5" r="1.4" fill="currentColor"/></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/><circle cx="16" cy="8" r="1.25" fill="currentColor"/><circle cx="8" cy="16" r="1.25" fill="currentColor"/><circle cx="16" cy="16" r="1.25" fill="currentColor"/></svg>
       <span>Room</span>
     </button>
     <button type="button" class="nav-btn" data-go-tab="eq">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 17V7M10 17V4M16 17v-7M20 17V9"/><circle cx="4" cy="11" r="2" fill="currentColor"/><circle cx="10" cy="8" r="2" fill="currentColor"/><circle cx="16" cy="13" r="2" fill="currentColor"/><circle cx="20" cy="10" r="2" fill="currentColor"/></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M5 18V6M12 18V6M19 18V6"/><circle cx="5" cy="11" r="2" fill="currentColor"/><circle cx="12" cy="8" r="2" fill="currentColor"/><circle cx="19" cy="14" r="2" fill="currentColor"/></svg>
       <span>EQ</span>
     </button>
     <button type="button" class="nav-btn" data-go-tab="sync">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.5l3 2"/></svg>
       <span>Sync</span>
     </button>
     <button type="button" class="nav-btn" data-go-tab="system">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6.5 6.5l11 11L12 22V2l5.5 5.5-11 11"/></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M7 7l10 10-5 5V2l5 5L7 17"/></svg>
       <span>Pair</span>
     </button>
   </nav>

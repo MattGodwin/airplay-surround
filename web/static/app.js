@@ -7,10 +7,10 @@
     RR: "Rear Right",
   };
   const SPEAKER_COORDS = {
-    FL: { x: 60, y: 74, group: "front", angle: 42 },
-    FR: { x: 300, y: 74, group: "front", angle: 138 },
-    RL: { x: 60, y: 234, group: "rear", angle: -42 },
-    RR: { x: 300, y: 234, group: "rear", angle: -138 },
+    FL: { x: 68, y: 78, group: "front" },
+    FR: { x: 292, y: 78, group: "front" },
+    RL: { x: 68, y: 222, group: "rear" },
+    RR: { x: 292, y: 222, group: "rear" },
   };
   const REAR_PRESET_DB = { quiet: -6.0, medium: 0.0, loud: 4.0 };
   const SAMPLE_RATE = 48000;
@@ -41,7 +41,7 @@
     el.textContent = msg;
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 2400);
   }
 
   function debounce(key, fn, ms) {
@@ -81,7 +81,7 @@
     });
   }
 
-  /* ==================== ROOM GEOMETRY & SVG VISUALIZER ==================== */
+  /* ==================== ROOM GEOMETRY & SVG FLOORPLAN ==================== */
   function computeSpeakerDistance(ch, room) {
     const w = room?.width_m || 3.6;
     const l = room?.length_m || 4.2;
@@ -94,8 +94,7 @@
       RR: [w - 0.35, l - 0.45],
     }[ch];
     const distM = Math.hypot(pos[0] - seatX, pos[1] - seatY);
-    const tofMs = (distM / 0.343); // speed of sound 343 m/s -> 0.343 m/ms
-    return { distM, tofMs };
+    return { distM, tofMs: distM / 0.343 };
   }
 
   function renderRoomViz() {
@@ -104,16 +103,14 @@
     const speakers = state.speakers || {};
     const room = s.room || { width_m: 3.6, length_m: 4.2, seat_depth_pct: 58 };
 
-    // Position sofa vertically according to seat_depth_pct (y range: 112..238)
-    const seatSvgY = 70 + ((room.seat_depth_pct - 25) / 60) * 140;
-    const sofaOffset = seatSvgY - 175;
+    const seatSvgY = 90 + ((room.seat_depth_pct - 25) / 60) * 120;
+    const sofaOffset = seatSvgY - 166;
     $("svg-sweetspot").setAttribute("transform", `translate(0, ${sofaOffset.toFixed(1)})`);
 
-    // Shift balance halo toward front or rear based on rear_gain_db (-12..+6 dB)
     const rearDb = Number(s.rear_gain_db || 0);
-    const haloShiftY = Math.max(-24, Math.min(24, rearDb * 2.2));
-    $("svg-balance-halo").setAttribute("cy", (175 + haloShiftY).toFixed(1));
-    $("svg-balance-halo").setAttribute("r", (s.master_muted ? 22 : 34 + (s.master_volume / 100) * 24).toFixed(1));
+    const haloShiftY = Math.max(-18, Math.min(18, rearDb * 1.8));
+    $("svg-balance-halo").setAttribute("cy", (166 + haloShiftY).toFixed(1));
+    $("svg-balance-halo").setAttribute("r", (s.master_muted ? 18 : 26 + (s.master_volume / 100) * 18).toFixed(1));
 
     $("svg-dim-w").textContent = `${room.width_m.toFixed(1)} m`;
     $("svg-dim-l").textContent = `${room.length_m.toFixed(1)} m`;
@@ -126,7 +123,7 @@
     raysG.innerHTML = "";
     spkG.innerHTML = "";
 
-    const masterFactor = s.master_muted ? 0 : Math.max(0.15, s.master_volume / 100);
+    const masterFactor = s.master_muted ? 0 : Math.max(0.2, s.master_volume / 100);
 
     CHANNELS.forEach((ch) => {
       const c = SPEAKER_COORDS[ch];
@@ -135,73 +132,61 @@
       const delay = Number(sp.delay_ms || 0);
       const isRear = c.group === "rear";
       const effDb = trim + (isRear ? rearDb : 0);
-      const gainScale = Math.max(0.25, Math.min(1.45, Math.pow(10, effDb / 24)));
-      const radius = (sp.connected ? 62 : 24) * masterFactor * gainScale;
+      const gainScale = Math.max(0.4, Math.min(1.3, Math.pow(10, effDb / 28)));
 
-      // Acoustic ray to listening seat
-      const ray = elSvg("line", {
+      raysG.appendChild(elSvg("line", {
         x1: c.x,
         y1: c.y,
         x2: 180,
         y2: seatSvgY.toFixed(1),
         class: ch === selectedSpeaker ? "selected" : "",
-      });
-      raysG.appendChild(ray);
+      }));
 
-      // Animated dispersion halo when connected
+      // Clean geometric acoustic wavefront rings (no blurry glow filters)
       if (sp.connected && !s.master_muted) {
-        const halo = elSvg("circle", {
-          cx: c.x,
-          cy: c.y,
-          r: Math.max(24, radius).toFixed(1),
-          fill: isRear ? "url(#wave-rear)" : "url(#wave-front)",
+        const baseR = 26 + 18 * masterFactor * gainScale;
+        [0.72, 1.0].forEach((mult, idx) => {
+          conesG.appendChild(elSvg("circle", {
+            cx: c.x,
+            cy: c.y,
+            r: (baseR * mult).toFixed(1),
+            class: "svg-wave",
+            opacity: idx === 0 ? "0.26" : "0.12",
+          }));
         });
-        conesG.appendChild(halo);
-
-        const ring = elSvg("circle", {
-          cx: c.x,
-          cy: c.y,
-          r: (Math.max(20, radius * 0.65)).toFixed(1),
-          class: "svg-spk-ring",
-          stroke: isRear ? "#38bdf8" : "#f59e0b",
-          "stroke-dasharray": "4 4",
-        });
-        conesG.appendChild(ring);
       }
 
-      // Speaker KALLSUP cube node
       const grp = elSvg("g", {
-        class: `svg-spk-group ${c.group} ${sp.connected ? "connected" : ""} ${ch === selectedSpeaker ? "selected" : ""}`,
+        class: `svg-spk-group ${sp.connected ? "connected" : ""} ${ch === selectedSpeaker ? "selected" : ""}`,
         transform: `translate(${c.x}, ${c.y})`,
       });
-      grp.appendChild(elSvg("rect", { x: -20, y: -20, width: 40, height: 40, rx: 10, class: "svg-spk-cube" }));
-      grp.appendChild(elSvg("text", { x: 0, y: -1, "text-anchor": "middle", class: "svg-spk-label" }, ch));
-      const trimTxt = `${trim >= 0 ? "+" : ""}${trim.toFixed(1)}dB`;
-      grp.appendChild(elSvg("text", { x: 0, y: 12, "text-anchor": "middle", class: "svg-spk-meta" }, trimTxt));
 
-      // Status dot & delay/battery badge outside cube
-      const dotColor = sp.connected ? "#34d399" : (sp.configured ? "#f87171" : "#64748b");
-      grp.appendChild(elSvg("circle", { cx: 14, cy: -14, r: 3.5, fill: dotColor }));
+      grp.appendChild(elSvg("rect", { x: -20, y: -18, width: 40, height: 36, rx: 8, class: "svg-spk-cube" }));
+      grp.appendChild(elSvg("text", { x: 0, y: -2, "text-anchor": "middle", class: "svg-spk-label" }, ch));
+      grp.appendChild(elSvg("text", { x: 0, y: 11, "text-anchor": "middle", class: "svg-spk-val" }, `${trim >= 0 ? "+" : ""}${trim.toFixed(1)}`));
 
-      const badgeY = isRear ? 35 : -30;
-      const infoParts = [];
-      if (delay > 0) infoParts.push(`+${delay}ms`);
-      if (sp.battery != null) infoParts.push(`${sp.battery}%`);
-      if (infoParts.length === 0) infoParts.push(sp.connected ? "LIVE" : (sp.configured ? "OFF" : "PAIR"));
-      const badgeTxt = infoParts.join(" · ");
-      const pillW = Math.max(36, badgeTxt.length * 5.6 + 10);
+      // Subtle corner connection dot
+      const dotColor = sp.connected ? "#4ade80" : (sp.configured ? "#f87171" : "#5c6678");
+      grp.appendChild(elSvg("circle", { cx: 14, cy: -12, r: 2.8, fill: dotColor }));
+
+      // Clean uniform pill label outside cube
+      const badgeY = isRear ? 32 : -26;
+      const parts = [];
+      if (delay > 0) parts.push(`${delay}ms`);
+      if (sp.battery != null) parts.push(`${sp.battery}%`);
+      if (parts.length === 0) parts.push(sp.connected ? "OK" : (sp.configured ? "OFF" : "PAIR"));
+      const txt = parts.join(" · ");
+      const pillW = Math.max(38, txt.length * 5.6 + 10);
+
       grp.appendChild(elSvg("rect", {
         x: (-pillW / 2).toFixed(1),
         y: (badgeY - 9.5).toFixed(1),
         width: pillW.toFixed(1),
         height: 13,
         rx: 6.5,
-        fill: "#0b101b",
-        "fill-opacity": "0.92",
-        stroke: "rgba(148,163,184,0.22)",
-        "stroke-width": "0.8",
+        class: "svg-badge-bg",
       }));
-      grp.appendChild(elSvg("text", { x: 0, y: badgeY, "text-anchor": "middle", class: "svg-spk-meta" }, badgeTxt));
+      grp.appendChild(elSvg("text", { x: 0, y: badgeY, "text-anchor": "middle", class: "svg-badge-txt" }, txt));
 
       grp.addEventListener("click", () => {
         selectedSpeaker = ch;
@@ -219,12 +204,9 @@
     const sp = (state.speakers && state.speakers[ch]) || { trim_db: 0, delay_ms: 0, connected: false, configured: false };
     const { distM, tofMs } = computeSpeakerDistance(ch, state.settings.room);
 
-    const chBadge = $("insp-ch");
-    chBadge.textContent = ch;
-    chBadge.classList.toggle("rear", ch === "RL" || ch === "RR");
+    $("insp-ch").textContent = ch;
     $("insp-name").textContent = CHANNEL_LABELS[ch];
-    $("insp-dist").textContent = `${distM.toFixed(2)} m · ${tofMs.toFixed(1)} ms air${sp.connected ? " · Connected" : (sp.configured ? " · Offline" : " · Unpaired")}`;
-
+    $("insp-dist").textContent = `${distM.toFixed(2)} m · ${tofMs.toFixed(1)} ms`;
     $("insp-beep-btn").disabled = !sp.connected;
     $("insp-pair-btn").textContent = sp.configured ? "Replace" : "Pair";
 
@@ -238,7 +220,7 @@
     }
   }
 
-  /* ==================== EXACT DIGITAL BIQUAD EQ CURVE (BODE PLOT) ==================== */
+  /* ==================== BIQUAD EQ CURVE ==================== */
   function biquadMagDb(type, freq, q, gainDb, fEval) {
     const w0 = (2 * Math.PI * freq) / SAMPLE_RATE;
     const cosW0 = Math.cos(w0);
@@ -272,11 +254,8 @@
     }
 
     const w = (2 * Math.PI * fEval) / SAMPLE_RATE;
-    const cosW = Math.cos(w);
-    const cos2W = Math.cos(2 * w);
-    const sinW = Math.sin(w);
-    const sin2W = Math.sin(2 * w);
-
+    const cosW = Math.cos(w), cos2W = Math.cos(2 * w);
+    const sinW = Math.sin(w), sin2W = Math.sin(2 * w);
     const numRe = b0 + b1 * cosW + b2 * cos2W;
     const numIm = -(b1 * sinW + b2 * sin2W);
     const denRe = a0 + a1 * cosW + a2 * cos2W;
@@ -286,7 +265,6 @@
   }
 
   function kallsupRawAcousticsDb(f) {
-    // Representative 1.8" 70mm cube acoustic curve (steep sub-bass roll-off <150Hz + bright 3.2kHz peak)
     const bassRoll = biquadMagDb("highpass", 155, 0.65, 0, f);
     const brightPeak = biquadMagDb("peaking", 3100, 1.3, 3.6, f);
     const topRoll = f > 12000 ? -6 * Math.log2(f / 12000) : 0;
@@ -296,55 +274,40 @@
   function renderEqGraph() {
     if (!eqDraft || !state) return;
     const bands = state.eq_bands || [];
-    const W = 360, H = 165;
-    const padL = 28, padR = 12, padT = 14, padB = 22;
+    const W = 360, H = 160;
+    const padL = 28, padR = 12, padT = 12, padB = 22;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
-    const fMin = 20, fMax = 20000;
-    const dbMin = -15, dbMax = 15;
+    const fMin = 20, fMax = 20000, dbMin = -15, dbMax = 15;
 
     const xForFreq = (f) => padL + (Math.log10(f / fMin) / Math.log10(fMax / fMin)) * plotW;
-    const yForDb = (db) => {
-      const clamped = Math.max(dbMin, Math.min(dbMax, db));
-      return padT + ((dbMax - clamped) / (dbMax - dbMin)) * plotH;
-    };
+    const yForDb = (db) => padT + ((dbMax - Math.max(dbMin, Math.min(dbMax, db))) / (dbMax - dbMin)) * plotH;
 
     const gridG = $("eq-grid");
     gridG.innerHTML = "";
     [50, 100, 200, 500, 1000, 2000, 5000, 10000].forEach((f) => {
       const x = xForFreq(f);
       gridG.appendChild(elSvg("line", { x1: x, y1: padT, x2: x, y2: padT + plotH, class: "eq-grid-line" }));
-      const lbl = f >= 1000 ? `${f / 1000}k` : `${f}`;
-      gridG.appendChild(elSvg("text", { x, y: H - 6, "text-anchor": "middle", class: "eq-grid-text" }, lbl));
+      gridG.appendChild(elSvg("text", { x, y: H - 6, "text-anchor": "middle", class: "eq-grid-text" }, f >= 1000 ? `${f / 1000}k` : `${f}`));
     });
     [-12, -6, 0, 6, 12].forEach((db) => {
       const y = yForDb(db);
-      gridG.appendChild(elSvg("line", {
-        x1: padL,
-        y1: y,
-        x2: padL + plotW,
-        y2: y,
-        class: db === 0 ? "eq-grid-zero" : "eq-grid-line",
-      }));
-      gridG.appendChild(elSvg("text", { x: padL - 4, y: y + 3, "text-anchor": "end", class: "eq-grid-text" }, `${db > 0 ? "+" : ""}${db}`));
+      gridG.appendChild(elSvg("line", { x1: padL, y1: y, x2: padL + plotW, y2: y, class: db === 0 ? "eq-grid-zero" : "eq-grid-line" }));
+      gridG.appendChild(elSvg("text", { x: padL - 5, y: y + 3, "text-anchor": "end", class: "eq-grid-text" }, `${db > 0 ? "+" : ""}${db}`));
     });
 
     const pts = [];
     const ghostPts = [];
-    const steps = 130;
+    const steps = 120;
     for (let i = 0; i <= steps; i++) {
       const f = fMin * Math.pow(fMax / fMin, i / steps);
       let db = 0;
       if (eqDraft.enabled) {
         db += Number(eqDraft.preamp_db || 0);
-        if (eqDraft.hpf_enabled) {
-          db += biquadMagDb("highpass", eqDraft.hpf_hz, 0.707, 0, f);
-        }
+        if (eqDraft.hpf_enabled) db += biquadMagDb("highpass", eqDraft.hpf_hz, 0.707, 0, f);
         bands.forEach((b) => {
           const g = Number(eqDraft.bands[b.key] || 0);
-          if (Math.abs(g) > 0.01) {
-            db += biquadMagDb(b.type, b.freq, b.q, g, f);
-          }
+          if (Math.abs(g) > 0.01) db += biquadMagDb(b.type, b.freq, b.q, g, f);
         });
       }
       pts.push([xForFreq(f), yForDb(db)]);
@@ -353,14 +316,12 @@
 
     const dCurve = pts.map(([x, y], idx) => `${idx === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
     const zeroY = yForDb(0).toFixed(1);
-    const dArea = `${dCurve} L${pts[pts.length - 1][0].toFixed(1)},${zeroY} L${pts[0][0].toFixed(1)},${zeroY} Z`;
     $("eq-curve-path").setAttribute("d", dCurve);
-    $("eq-area-path").setAttribute("d", dArea);
+    $("eq-area-path").setAttribute("d", `${dCurve} L${pts[pts.length - 1][0].toFixed(1)},${zeroY} L${pts[0][0].toFixed(1)},${zeroY} Z`);
 
     const showGhost = $("eq-show-ghost").checked;
     $("eq-kallsup-ghost").setAttribute("d", showGhost ? ghostPts.map(([x, y], idx) => `${idx === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ") : "");
 
-    // HPF vertical line
     const hpfLine = $("eq-hpf-line");
     if (eqDraft.enabled && eqDraft.hpf_enabled) {
       const hx = xForFreq(eqDraft.hpf_hz).toFixed(1);
@@ -368,23 +329,17 @@
       hpfLine.setAttribute("x2", hx);
       hpfLine.setAttribute("y1", padT);
       hpfLine.setAttribute("y2", padT + plotH);
-      hpfLine.style.opacity = "0.85";
+      hpfLine.style.opacity = "0.75";
     } else {
       hpfLine.style.opacity = "0";
     }
 
-    // Band handle dots
     const handlesG = $("eq-handles");
     handlesG.innerHTML = "";
     if (eqDraft.enabled) {
       bands.forEach((b) => {
         const g = Number(eqDraft.bands[b.key] || 0) + Number(eqDraft.preamp_db || 0);
-        handlesG.appendChild(elSvg("circle", {
-          cx: xForFreq(b.freq).toFixed(1),
-          cy: yForDb(g).toFixed(1),
-          r: 4,
-          class: "eq-handle",
-        }));
+        handlesG.appendChild(elSvg("circle", { cx: xForFreq(b.freq).toFixed(1), cy: yForDb(g).toFixed(1), r: 3.5, class: "eq-handle" }));
       });
     }
   }
@@ -397,8 +352,8 @@
     $("eq-hpf-hz-val").textContent = `${eqDraft.hpf_hz} Hz`;
     $("eq-preamp").value = eqDraft.preamp_db;
     $("eq-preamp-val").textContent = `${Number(eqDraft.preamp_db).toFixed(1)} dB`;
-    $("eq-dirty-badge").textContent = eqDirty ? "Unsaved EQ edits — tap Apply EQ" : "Synced with PipeWire";
-    $("eq-dirty-badge").style.color = eqDirty ? "#f59e0b" : "";
+    $("eq-dirty-badge").textContent = eqDirty ? "Unsaved changes" : "Applied";
+    $("eq-dirty-badge").classList.toggle("accent-text", eqDirty);
 
     const presets = state.eq_presets || {};
     const grid = $("eq-presets-grid");
@@ -407,32 +362,19 @@
       const card = document.createElement("button");
       card.type = "button";
       card.className = `preset-card ${eqDraft.preset === key ? "active" : ""}`;
-      card.innerHTML = `
-        <div class="preset-card-title">${p.name}</div>
-        <span class="preset-card-tag">${p.tag}</span>
-      `;
+      card.innerHTML = `<div class="preset-card-title">${p.name}</div><div class="preset-card-tag">${p.tag}</div>`;
       card.addEventListener("click", () => {
-        eqDraft = {
-          enabled: key === "flat" ? true : true,
-          preset: key,
-          hpf_enabled: p.hpf_enabled,
-          hpf_hz: p.hpf_hz,
-          preamp_db: p.preamp_db,
-          bands: { ...p.bands },
-        };
+        eqDraft = { enabled: true, preset: key, hpf_enabled: p.hpf_enabled, hpf_hz: p.hpf_hz, preamp_db: p.preamp_db, bands: { ...p.bands } };
         eqDirty = false;
         renderEqControls();
-        renderEqGraph();
-        saveSettings({ eq: { preset: key, enabled: true } }, `EQ Profile: ${p.name}`);
+        saveSettings({ eq: { preset: key, enabled: true } }, `Profile: ${p.name}`);
       });
       grid.appendChild(card);
     });
 
     const curPreset = presets[eqDraft.preset];
     $("eq-preset-name").textContent = curPreset ? curPreset.name : "Custom";
-    $("eq-preset-desc").textContent = curPreset
-      ? curPreset.description
-      : "Custom 5-band parametric curve — tap Apply EQ to load into PipeWire.";
+    $("eq-preset-desc").textContent = curPreset ? curPreset.description : "Custom 5-band curve — tap Apply EQ to load into PipeWire.";
 
     const bands = state.eq_bands || [];
     if (!eqBandsInitialized) {
@@ -440,11 +382,11 @@
       root.innerHTML = "";
       bands.forEach((b) => {
         const row = document.createElement("div");
-        row.className = "eq-band-row";
+        row.className = "eq-band-row slider-field";
         row.innerHTML = `
-          <div class="label-row compact">
-            <span><strong>${b.short}</strong> · ${b.label}</span>
-            <output id="eq-bval-${b.key}" class="mono">0.0 dB</output>
+          <div class="field-head">
+            <span>${b.short} · ${b.label}</span>
+            <output id="eq-bval-${b.key}" class="meta-mono">0.0 dB</output>
           </div>
           <input id="eq-band-${b.key}" type="range" min="-12" max="12" step="0.5" value="0" />
         `;
@@ -457,8 +399,8 @@
           eqDirty = true;
           $(`eq-bval-${b.key}`).textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} dB`;
           $("eq-preset-name").textContent = "Custom";
-          $("eq-dirty-badge").textContent = "Unsaved EQ edits — tap Apply EQ";
-          $("eq-dirty-badge").style.color = "#f59e0b";
+          $("eq-dirty-badge").textContent = "Unsaved changes";
+          $("eq-dirty-badge").classList.add("accent-text");
           renderEqGraph();
         });
       });
@@ -476,7 +418,7 @@
     renderEqGraph();
   }
 
-  /* ==================== SPEAKERS, SYNC & ENGINE ==================== */
+  /* ==================== SPEAKERS, SYNC & PAIRING ==================== */
   function renderSpeakersGrid(speakers) {
     const grid = $("speaker-grid");
     let connectedCount = 0;
@@ -487,17 +429,15 @@
       if (sp.connected) connectedCount++;
       const tile = document.createElement("div");
       tile.className = `spk-tile ${sp.connected ? "connected" : ""}`;
-      const badge = !sp.configured ? "Not paired" : sp.connected ? "Connected" : "Offline";
-      const extra = sp.battery != null ? ` · ${sp.battery}%` : "";
+      const label = !sp.configured ? "Unpaired" : sp.connected ? (sp.battery != null ? `${sp.battery}%` : "Connected") : "Offline";
       tile.innerHTML = `
         <div class="spk-top">
           <span class="spk-name">${ch}</span>
-          <span class="spk-badge">${badge}</span>
+          <span class="spk-state"><i></i>${label}</span>
         </div>
-        <div class="spk-meta">${CHANNEL_LABELS[ch]}${extra}</div>
         <div class="spk-actions">
-          <button type="button" class="spk-mini-btn" data-identify="${ch}" ${sp.connected ? "" : "disabled"}>Beep</button>
-          <button type="button" class="spk-mini-btn" data-open-pair="${ch}">${sp.configured ? "Replace" : "Pair"}</button>
+          <button type="button" class="btn sm" data-identify="${ch}" ${sp.connected ? "" : "disabled"}>Beep</button>
+          <button type="button" class="btn sm" data-open-pair="${ch}">${sp.configured ? "Replace" : "Pair"}</button>
         </div>
       `;
       grid.appendChild(tile);
@@ -513,17 +453,14 @@
       });
     });
 
-    $("speaker-count").textContent = `${connectedCount}/4`;
+    $("speaker-count").textContent = `${connectedCount}/4 connected`;
   }
 
   async function beepChannel(ch, btn) {
     if (btn) btn.disabled = true;
     try {
-      await api("/api/bluetooth/identify", {
-        method: "POST",
-        body: JSON.stringify({ channel: ch }),
-      });
-      showToast(`Beeping ${ch} (${CHANNEL_LABELS[ch]})...`);
+      await api("/api/bluetooth/identify", { method: "POST", body: JSON.stringify({ channel: ch }) });
+      showToast(`Beeping ${ch}`);
     } catch (err) {
       showToast(`Beep failed: ${err.message}`);
     } finally {
@@ -533,7 +470,7 @@
 
   function updateSyncViz(ms) {
     $("lipsync-val").textContent = `${ms > 0 ? "+" : ""}${ms} ms`;
-    const pct = (ms / 300) * 50; // -50%..+50%
+    const pct = (ms / 300) * 50;
     const marker = $("sync-marker");
     if (pct < 0) {
       marker.style.left = `${50 + pct}%`;
@@ -553,19 +490,19 @@
       row.className = "tune-row";
       row.innerHTML = `
         <div class="tune-head">${ch} · ${CHANNEL_LABELS[ch]}</div>
-        <div class="tune-sliders">
-          <div class="tune-field">
-            <label for="trim-${ch}">
-              <span>Trim</span>
-              <output id="trim-val-${ch}" class="mono">${Number(sp.trim_db).toFixed(1)} dB</output>
-            </label>
+        <div class="two-col">
+          <div class="slider-field">
+            <div class="field-head">
+              <label for="trim-${ch}">Trim</label>
+              <output id="trim-val-${ch}" class="meta-mono">${Number(sp.trim_db).toFixed(1)} dB</output>
+            </div>
             <input id="trim-${ch}" type="range" min="-12" max="6" step="0.5" value="${sp.trim_db}" />
           </div>
-          <div class="tune-field">
-            <label for="delay-${ch}">
-              <span>Delay</span>
-              <output id="delay-val-${ch}" class="mono">${sp.delay_ms} ms</output>
-            </label>
+          <div class="slider-field">
+            <div class="field-head">
+              <label for="delay-${ch}">Delay</label>
+              <output id="delay-val-${ch}" class="meta-mono">${sp.delay_ms} ms</output>
+            </div>
             <input id="delay-${ch}" type="range" min="0" max="150" step="1" value="${sp.delay_ms}" />
           </div>
         </div>
@@ -607,10 +544,8 @@
     const showAll = $("bt-show-all").checked;
     const filtered = showAll ? lastScanDevices : lastScanDevices.filter((d) => d.is_kallsup);
     if (filtered.length === 0) {
-      root.innerHTML = `<p class="muted small">${
-        lastScanDevices.length > 0
-          ? "No KALLSUP devices seen. Tick 'Show all Bluetooth' or re-scan while LED breathes white."
-          : "No Bluetooth devices found. Put speaker in pairing mode and tap Scan."
+      root.innerHTML = `<p class="help-text">${
+        lastScanDevices.length > 0 ? "No KALLSUP devices found. Enable 'All devices' or re-scan." : "No devices found."
       }</p>`;
       return;
     }
@@ -619,24 +554,21 @@
     filtered.forEach((dev) => {
       const row = document.createElement("div");
       row.className = `bt-item ${dev.is_kallsup ? "kallsup" : ""}`;
-      const assignedTag = dev.assigned_channel ? ` · Currently ${dev.assigned_channel}` : "";
+      const assignedTag = dev.assigned_channel ? ` (${dev.assigned_channel})` : "";
       row.innerHTML = `
         <div class="bt-info">
           <div class="bt-name">${dev.name}${assignedTag}</div>
           <div class="bt-mac">${dev.mac}</div>
         </div>
-        <button type="button" class="btn primary small">Pair ${selectedPairSlot}</button>
+        <button type="button" class="btn sm primary">Pair ${selectedPairSlot}</button>
       `;
       const pairBtn = row.querySelector("button");
       pairBtn.addEventListener("click", async () => {
         pairBtn.disabled = true;
         pairBtn.textContent = "Pairing...";
         try {
-          await api("/api/bluetooth/pair", {
-            method: "POST",
-            body: JSON.stringify({ channel: selectedPairSlot, mac: dev.mac }),
-          });
-          showToast(`Paired ${selectedPairSlot} — listen for chime!`);
+          await api("/api/bluetooth/pair", { method: "POST", body: JSON.stringify({ channel: selectedPairSlot, mac: dev.mac }) });
+          showToast(`Paired ${selectedPairSlot}`);
           const nextUnpaired = CHANNELS.find((c) => c !== selectedPairSlot && !(state?.speakers?.[c]?.configured));
           if (nextUnpaired) setPairSlot(nextUnpaired);
           await refresh();
@@ -656,25 +588,22 @@
     const s = data.settings;
 
     $("airplay-title").textContent = s.airplay_name || "Surround Speakers";
-    $("host-meta").textContent = `${data.hostname}.local · ${s.upmix_mode.toUpperCase()} · ${s.eq.enabled ? "EQ Active" : "EQ Bypass"}`;
-    $("active-eq-badge").textContent = s.eq.enabled ? (data.eq_presets?.[s.eq.preset]?.name || "Custom EQ") : "EQ Bypass";
+    $("host-meta").textContent = `${data.hostname}.local`;
 
     const pill = $("airplay-pill");
     const playing = Boolean(data.airplay && data.airplay.playing);
     pill.classList.toggle("playing", playing);
-    $("airplay-state").textContent = playing ? "AirPlay Live" : "Idle";
+    $("airplay-state").textContent = playing ? "Playing" : "Idle";
 
-    // Volume & Mute
     if (document.activeElement !== $("master-volume")) {
       $("master-volume").value = s.master_volume;
-      $("master-volume-val").textContent = s.master_muted ? "MUTED" : `${s.master_volume}%`;
+      $("master-volume-val").textContent = s.master_muted ? "Muted" : `${s.master_volume}%`;
       const dbEst = s.master_volume <= 0 ? "-∞" : (20 * Math.log10(s.master_volume / 100)).toFixed(1);
       $("master-db-val").textContent = `${dbEst} dB`;
     }
     $("mute-btn").textContent = s.master_muted ? "Unmute" : "Mute";
     $("mute-btn").classList.toggle("danger", Boolean(s.master_muted));
 
-    // Rear Balance
     document.querySelectorAll("[data-rear]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.rear === s.rear_preset);
     });
@@ -683,7 +612,6 @@
       $("rear-gain-val").textContent = `${s.rear_gain_db >= 0 ? "+" : ""}${Number(s.rear_gain_db).toFixed(1)} dB`;
     }
 
-    // Room dims
     if (s.room) {
       if (document.activeElement !== $("room-width")) {
         $("room-width").value = s.room.width_m;
@@ -699,7 +627,6 @@
       }
     }
 
-    // Sync & Upmix
     if (document.activeElement !== $("lipsync")) {
       $("lipsync").value = s.lipsync_offset_ms;
       updateSyncViz(s.lipsync_offset_ms);
@@ -707,17 +634,15 @@
     document.querySelectorAll("[data-upmix]").forEach((b) => {
       b.classList.toggle("active", b.dataset.upmix === s.upmix_mode);
     });
-    $("upmix-mode-label").textContent = s.upmix_mode === "psd" ? "PipeWire PSD" : "L−R Matrix";
+    $("upmix-mode-label").textContent = s.upmix_mode === "psd" ? "PSD" : "L−R";
     if (document.activeElement !== $("upmix-rear-delay")) {
       $("upmix-rear-delay").value = s.upmix_rear_delay_ms;
       $("upmix-rear-delay-val").textContent = `${s.upmix_rear_delay_ms} ms`;
     }
-
     if (document.activeElement !== $("airplay-name-input")) {
       $("airplay-name-input").value = s.airplay_name || "";
     }
 
-    // Stability profiles
     const stabGrid = $("stability-grid");
     const profiles = data.stability_profiles || {};
     stabGrid.innerHTML = "";
@@ -726,16 +651,11 @@
       b.type = "button";
       b.className = `seg-btn ${s.stability_profile === key ? "active" : ""}`;
       b.textContent = prof.name;
-      b.addEventListener("click", () => saveSettings({ stability_profile: key }, `Buffer profile: ${prof.name}`));
+      b.addEventListener("click", () => saveSettings({ stability_profile: key }, `Buffer: ${prof.name}`));
       stabGrid.appendChild(b);
     });
     $("stability-desc").textContent = profiles[s.stability_profile]?.description || "";
 
-    // Signal chain strip
-    $("sig-upmix").textContent = s.upmix_mode === "psd" ? "PSD Upmix" : "L−R Matrix";
-    $("sig-eq").textContent = s.eq.enabled ? `EQ (${s.eq.hpf_enabled ? s.eq.hpf_hz + "Hz HPF" : "Full"})` : "EQ Bypass";
-
-    // Sync EQ draft if user doesn't have unsaved edits
     if (!eqDirty) {
       eqDraft = {
         enabled: s.eq.enabled,
@@ -753,19 +673,14 @@
     renderInspector();
     setPairSlot(selectedPairSlot);
 
-    if (!tuningInitialized) {
-      initTuningRows(s.speakers || {});
-    }
+    if (!tuningInitialized) initTuningRows(s.speakers || {});
   }
 
   async function saveSettings(payload, toastText) {
     try {
-      const res = await api("/api/settings", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      const res = await api("/api/settings", { method: "POST", body: JSON.stringify(payload) });
       if (toastText) showToast(toastText);
-      if (res.apply_warning) showToast(`Saved (note: ${res.apply_warning})`);
+      if (res.apply_warning) showToast(`Saved (${res.apply_warning})`);
       if (res.settings && state) {
         state.settings = res.settings;
         renderRoomViz();
@@ -787,12 +702,10 @@
   }
 
   function bindEvents() {
-    // Bottom Navigation
     document.querySelectorAll(".nav-btn").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.goTab));
     });
 
-    // PIN Gate
     $("pin-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       $("pin-error").classList.add("hidden");
@@ -807,7 +720,6 @@
       }
     });
 
-    // Selected Speaker Inspector
     $("insp-beep-btn").addEventListener("click", () => beepChannel(selectedSpeaker, $("insp-beep-btn")));
     $("insp-pair-btn").addEventListener("click", () => {
       setPairSlot(selectedSpeaker);
@@ -830,7 +742,6 @@
       saveSettings({ speakers: { [selectedSpeaker]: { delay_ms: ms } } }, `${selectedSpeaker} delay: ${ms} ms`);
     });
 
-    // Master Volume & Mute
     const setVol = (v) => {
       const clamped = Math.max(0, Math.min(100, Math.round(v)));
       $("master-volume").value = clamped;
@@ -851,12 +762,11 @@
       if (state) state.settings.master_muted = nextMuted;
       $("mute-btn").textContent = nextMuted ? "Unmute" : "Mute";
       $("mute-btn").classList.toggle("danger", nextMuted);
-      $("master-volume-val").textContent = nextMuted ? "MUTED" : `${$("master-volume").value}%`;
+      $("master-volume-val").textContent = nextMuted ? "Muted" : `${$("master-volume").value}%`;
       renderRoomViz();
-      saveSettings({ master_muted: nextMuted }, nextMuted ? "Audio muted" : "Audio unmuted");
+      saveSettings({ master_muted: nextMuted }, nextMuted ? "Muted" : "Unmuted");
     });
 
-    // Rear Surround Level
     document.querySelectorAll("[data-rear]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const preset = btn.dataset.rear;
@@ -869,7 +779,7 @@
         }
         document.querySelectorAll("[data-rear]").forEach((b) => b.classList.toggle("active", b === btn));
         renderRoomViz();
-        saveSettings({ rear_preset: preset }, `Rear level: ${preset}`);
+        saveSettings({ rear_preset: preset }, `Rear: ${preset}`);
       });
     });
 
@@ -881,7 +791,6 @@
       debounce("rear-db", () => saveSettings({ rear_gain_db: db }), 150);
     });
 
-    // Room Geometry
     const updateRoom = () => {
       const w = Number($("room-width").value);
       const l = Number($("room-length").value);
@@ -904,19 +813,15 @@
       CHANNELS.forEach((ch) => { tofs[ch] = computeSpeakerDistance(ch, state.settings.room).tofMs; });
       const maxTof = Math.max(...Object.values(tofs));
       const speakers = {};
-      CHANNELS.forEach((ch) => {
-        const d = Math.round(Math.max(0, maxTof - tofs[ch]));
-        speakers[ch] = { delay_ms: d };
-      });
-      saveSettings({ speakers }, "Applied geometric air-distance delays");
+      CHANNELS.forEach((ch) => { speakers[ch] = { delay_ms: Math.round(Math.max(0, maxTof - tofs[ch])) }; });
+      saveSettings({ speakers }, "Room delays applied");
     });
 
-    // EQ Controls
     $("eq-enabled").addEventListener("change", () => {
       if (!eqDraft) return;
       eqDraft.enabled = $("eq-enabled").checked;
       renderEqGraph();
-      saveSettings({ eq: { enabled: eqDraft.enabled } }, eqDraft.enabled ? "EQ Enabled" : "EQ Bypassed");
+      saveSettings({ eq: { enabled: eqDraft.enabled } }, eqDraft.enabled ? "EQ on" : "EQ bypassed");
     });
     $("eq-show-ghost").addEventListener("change", renderEqGraph);
     $("eq-hpf-enabled").addEventListener("change", () => {
@@ -932,8 +837,8 @@
       eqDraft.preset = "custom";
       eqDirty = true;
       $("eq-hpf-hz-val").textContent = `${eqDraft.hpf_hz} Hz`;
-      $("eq-dirty-badge").textContent = "Unsaved EQ edits — tap Apply EQ";
-      $("eq-dirty-badge").style.color = "#f59e0b";
+      $("eq-dirty-badge").textContent = "Unsaved changes";
+      $("eq-dirty-badge").classList.add("accent-text");
       renderEqGraph();
     });
     $("eq-preamp").addEventListener("input", (e) => {
@@ -941,8 +846,8 @@
       eqDraft.preamp_db = Number(e.target.value);
       eqDirty = true;
       $("eq-preamp-val").textContent = `${eqDraft.preamp_db.toFixed(1)} dB`;
-      $("eq-dirty-badge").textContent = "Unsaved EQ edits — tap Apply EQ";
-      $("eq-dirty-badge").style.color = "#f59e0b";
+      $("eq-dirty-badge").textContent = "Unsaved changes";
+      $("eq-dirty-badge").classList.add("accent-text");
       renderEqGraph();
     });
     $("eq-auto-preamp-btn").addEventListener("click", () => {
@@ -951,7 +856,7 @@
       eqDraft.preamp_db = Math.max(-12, Math.min(0, -Math.ceil(maxBoost * 2) / 2));
       eqDirty = true;
       renderEqControls();
-      showToast(`Auto headroom set to ${eqDraft.preamp_db.toFixed(1)} dB`);
+      showToast(`Preamp set to ${eqDraft.preamp_db.toFixed(1)} dB`);
     });
     $("eq-reset-bands-btn").addEventListener("click", () => {
       if (!eqDraft) return;
@@ -963,16 +868,15 @@
     });
     $("eq-apply-btn").addEventListener("click", async () => {
       if (!eqDraft) return;
-      await saveSettings({ eq: eqDraft }, "EQ applied to PipeWire");
+      await saveSettings({ eq: eqDraft }, "EQ applied");
       eqDirty = false;
       renderEqControls();
     });
 
-    // Lip-Sync & Upmix
     $("lipsync").addEventListener("input", (e) => updateSyncViz(Number(e.target.value)));
     $("lipsync").addEventListener("change", (e) => {
       const ms = Number(e.target.value);
-      saveSettings({ lipsync_offset_ms: ms }, `Lip-sync set to ${ms} ms`);
+      saveSettings({ lipsync_offset_ms: ms }, `Lip-sync: ${ms} ms`);
     });
     document.querySelectorAll("[data-sync-nudge]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -980,22 +884,18 @@
         const next = Math.max(-300, Math.min(300, cur + Number(btn.dataset.syncNudge)));
         $("lipsync").value = next;
         updateSyncViz(next);
-        saveSettings({ lipsync_offset_ms: next }, `Lip-sync set to ${next} ms`);
+        saveSettings({ lipsync_offset_ms: next }, `Lip-sync: ${next} ms`);
       });
     });
 
     document.querySelectorAll("[data-upmix]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const mode = btn.dataset.upmix;
-        saveSettings({ upmix_mode: mode }, `Upmix: ${mode === "psd" ? "PipeWire PSD" : "L−R Matrix"}`);
-      });
+      btn.addEventListener("click", () => saveSettings({ upmix_mode: btn.dataset.upmix }, `Upmix: ${btn.textContent}`));
     });
-
     $("upmix-rear-delay").addEventListener("input", (e) => {
       $("upmix-rear-delay-val").textContent = `${e.target.value} ms`;
     });
     $("upmix-rear-delay").addEventListener("change", (e) => {
-      saveSettings({ upmix_rear_delay_ms: Number(e.target.value) }, `Rear ambient delay: ${e.target.value} ms`);
+      saveSettings({ upmix_rear_delay_ms: Number(e.target.value) }, `Rear delay: ${e.target.value} ms`);
     });
 
     $("apply-delays-btn").addEventListener("click", () => {
@@ -1004,16 +904,15 @@
         const el = $(`delay-${ch}`);
         if (el) speakers[ch] = { delay_ms: Number(el.value) };
       });
-      saveSettings({ speakers }, "Speaker delays applied");
+      saveSettings({ speakers }, "Delays applied");
     });
 
     $("airplay-name-form").addEventListener("submit", (e) => {
       e.preventDefault();
       const name = $("airplay-name-input").value.trim();
-      if (name) saveSettings({ airplay_name: name }, `AirPlay name: ${name}`);
+      if (name) saveSettings({ airplay_name: name }, `Renamed to ${name}`);
     });
 
-    // Pairing Wizard
     document.querySelectorAll("#pair-slot-picker .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         setPairSlot(btn.dataset.slot);
@@ -1041,7 +940,7 @@
       const btn = $("bt-scan-btn");
       btn.disabled = true;
       btn.textContent = "Scanning...";
-      $("bt-scan-results").innerHTML = `<p class="muted small">Scanning nearby Bluetooth devices (8 s)...</p>`;
+      $("bt-scan-results").innerHTML = `<p class="help-text">Scanning for nearby Bluetooth devices...</p>`;
       try {
         const res = await api("/api/bluetooth/scan", { method: "POST", body: JSON.stringify({ duration: 8 }) });
         lastScanDevices = res.devices || [];
@@ -1050,11 +949,10 @@
         $("bt-scan-results").innerHTML = `<p class="error-text">${err.message}</p>`;
       } finally {
         btn.disabled = false;
-        btn.textContent = "Scan Nearby (8 s)";
+        btn.textContent = "Scan (8 s)";
       }
     });
 
-    // System Actions
     document.querySelectorAll("[data-action]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const action = btn.dataset.action;
@@ -1064,14 +962,14 @@
           await api("/api/action", { method: "POST", body: JSON.stringify({ action }) });
           const labels = {
             reconnect: "Reconnecting speakers...",
-            restart_audio: "Audio stack restarted",
-            test_sweep: "Played 4-channel speaker sweep",
-            reboot: "Rebooting Raspberry Pi...",
+            restart_audio: "Audio restarted",
+            test_sweep: "Played 4-channel test",
+            reboot: "Rebooting Pi...",
           };
           showToast(labels[action] || "Done");
           if (action !== "reboot") setTimeout(refresh, 1500);
         } catch (err) {
-          showToast(`Action failed: ${err.message}`);
+          showToast(`Failed: ${err.message}`);
         } finally {
           btn.disabled = false;
         }

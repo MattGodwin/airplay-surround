@@ -112,7 +112,7 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=5) as resp:
             html = resp.read().decode("utf-8")
             self.assertEqual(resp.status, 200)
-            self.assertIn("AirPlay Surround", html)
+            self.assertIn("Surround Speakers", html)
 
     def test_status_and_settings_update(self) -> None:
         code, status, _ = self._req("/api/status")
