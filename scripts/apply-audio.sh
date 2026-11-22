@@ -97,22 +97,22 @@ context.properties = {
 }
 EOF
 
-  # 2. quad_sink (4.0 virtual sink) + 4 non-fallback mono loopbacks (one per speaker)
+  # 2. quad_sink (4.0 virtual sink via context.objects) + 4 non-fallback mono loopbacks
   {
     cat <<'EOF'
 # Managed by airplay-surround (scripts/apply-audio.sh)
 # Virtual 4.0 Surround sink + 4 dedicated non-fallback mono loopbacks to KALLSUP BT speakers.
-context.modules = [
+context.objects = [
   {
-    name = libpipewire-module-adapter
+    factory = adapter
     args = {
-      factory.name           = support.null-audio-sink
-      node.name              = "quad_sink"
-      node.description       = "Surround"
-      media.class            = Audio/Sink
-      object.linger          = true
-      audio.channels         = 4
-      audio.position         = [ FL FR RL RR ]
+      factory.name            = support.null-audio-sink
+      node.name               = "quad_sink"
+      node.description        = "Surround"
+      media.class             = Audio/Sink
+      object.linger           = true
+      audio.channels          = 4
+      audio.position          = [ FL FR RL RR ]
       monitor.channel-volumes = true
       adapter.auto-port-config = {
         mode     = dsp
@@ -121,6 +121,9 @@ context.modules = [
       }
     }
   }
+]
+
+context.modules = [
 EOF
 
     for ch in FL FR RL RR; do

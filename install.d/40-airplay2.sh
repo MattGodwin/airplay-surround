@@ -59,6 +59,7 @@ if [[ $NEED_NQPTP -eq 1 || $NEED_SHAIRPORT -eq 1 ]]; then
     libssl-dev \
     libsoxr-dev \
     libplist-dev \
+    libplist-utils \
     libsodium-dev \
     libavutil-dev \
     libavcodec-dev \
@@ -104,8 +105,8 @@ if [[ $NEED_SHAIRPORT -eq 1 ]]; then
     autoreconf -fi
     ./configure \
       --sysconfdir=/etc \
-      --with-pw \
-      --with-pa \
+      --with-pipewire \
+      --with-pulseaudio \
       --with-avahi \
       --with-ssl=openssl \
       --with-soxr \
