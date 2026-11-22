@@ -37,7 +37,7 @@ http://<pi-hostname>.local:8080
 ```
 
 - **Install to Home Screen (iOS):** Open in Safari → Share → *Add to Home Screen*.
-- **Controls:** Live speaker connection status, AirPlay playing indicator, master volume, rear level presets (`Quiet` / `Medium` / `Loud`), lip-sync offset (`-300 ms` to `+300 ms` in `10 ms` steps), per-speaker delay & trim, plus **Reconnect Speakers**, **Restart Audio**, and **Reboot Pi**.
+- **Controls:** Live speaker connection status, one-tap **Beep** speaker identification, built-in **Pair / Replace / Forget** Bluetooth wizard, AirPlay playing indicator, master volume, rear level presets (`Quiet` / `Medium` / `Loud`), lip-sync offset (`-300 ms` to `+300 ms` in `10 ms` steps), per-speaker delay & trim, plus **Reconnect Speakers**, **Restart Audio**, and **Reboot Pi**.
 - **Optional PIN:**
   ```bash
   python3 ~/airplay-surround/web/server.py --set-pin
@@ -59,12 +59,17 @@ http://<pi-hostname>.local:8080
 
 ## Re-Pairing or Replacing a Speaker
 
-1. Factory-reset the KALLSUP speaker: hold the **System** button for ~3 seconds until it plays a sound and blinks red, then enters pairing mode (LED breathing white). *(If the button doesn't respond, try the other button — IKEA's manual labels vary.)*
-2. Remove the old pairing if replacing a speaker:
+**From your phone (no SSH needed):**
+1. Open `http://<pi-hostname>.local:8080` and tap **Pair / Replace** (or tap **Pair** / **Replace** on a specific speaker tile).
+2. Factory-reset the KALLSUP speaker: hold the **System** button for ~3 seconds until it plays a sound and blinks red, then enters pairing mode (LED breathing white). *(If the button doesn't respond, try the other button — IKEA's manual labels vary.)*
+3. Choose the target slot (`FL`, `FR`, `RL`, `RR`), tap **Scan (8 s)**, then tap the KALLSUP speaker to pair, play an identification chime on that speaker alone, save its MAC, and reload PipeWire automatically.
+
+**From SSH (CLI alternative):**
+1. Remove the old pairing if replacing a speaker:
    ```bash
    bluetoothctl remove <OLD_MAC>
    ```
-3. Pair, save to `config/speakers.local`, and play an identification tone to that speaker alone (replace `FL` with `FR`, `RL`, or `RR`):
+2. Pair, save to `config/speakers.local`, and play an identification tone to that speaker alone (replace `FL` with `FR`, `RL`, or `RR`):
    ```bash
    ~/airplay-surround/scripts/pair-speaker.sh FL
    ~/airplay-surround/scripts/apply-audio.sh --render-pipewire --restart-pipewire

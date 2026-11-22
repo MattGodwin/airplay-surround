@@ -154,7 +154,7 @@ sed "s|@REPO_DIR@|${REPO_DIR}|g" \
 cp "${REPO_DIR}/systemd/user/airplay-surround-bt-reconnect.timer" \
   "${HOME}/.config/systemd/user/airplay-surround-bt-reconnect.timer"
 
-chmod +x "${REPO_DIR}/scripts/bt-reconnect.sh" "${REPO_DIR}/scripts/pair-speaker.sh" "${REPO_DIR}/scripts/bt-stress-test.sh"
+chmod +x "${REPO_DIR}/scripts/bt-reconnect.sh" "${REPO_DIR}/scripts/pair-speaker.sh" "${REPO_DIR}/scripts/identify-speaker.sh" "${REPO_DIR}/scripts/bt-stress-test.sh"
 
 systemctl --user daemon-reload
 systemctl --user restart pipewire wireplumber

@@ -80,6 +80,12 @@ h2 {
   margin-bottom: 10px;
 }
 
+.head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .card-head h2 {
   margin: 0;
 }
@@ -162,6 +168,114 @@ h2 {
 .spk-meta {
   font-size: 0.76rem;
   color: var(--muted);
+}
+
+.spk-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.spk-mini-btn {
+  flex: 1;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 6px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.spk-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pair-drawer {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pair-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.pair-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.segmented.quad {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.pair-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.bt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bt-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.bt-item.kallsup {
+  border-color: rgba(79, 156, 255, 0.5);
+}
+
+.bt-info {
+  min-width: 0;
+}
+
+.bt-name {
+  font-weight: 600;
+  font-size: 0.88rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bt-mac {
+  font-size: 0.74rem;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .control-block + .control-block {

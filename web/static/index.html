@@ -38,14 +38,50 @@
     </section>
 
     <div id="controls-root">
-      <!-- Speaker Status -->
+      <!-- Speaker Status & Pairing -->
       <section class="card">
         <div class="card-head">
           <h2>Speakers</h2>
-          <span class="muted" id="speaker-count">0 / 4 connected</span>
+          <div class="head-right">
+            <span class="muted" id="speaker-count">0 / 4 connected</span>
+            <button type="button" id="toggle-pair-btn" class="btn small">Pair / Replace</button>
+          </div>
         </div>
         <div class="speaker-grid" id="speaker-grid">
           <!-- Populated dynamically -->
+        </div>
+
+        <!-- Inline Guided Pairing Drawer -->
+        <div id="pair-drawer" class="pair-drawer hidden">
+          <div class="pair-header">
+            <strong>Pair a KALLSUP Speaker</strong>
+            <button type="button" id="close-pair-btn" class="btn small">Done</button>
+          </div>
+          <ol class="pair-steps">
+            <li>Choose which speaker slot you are pairing below.</li>
+            <li>Hold the speaker's <strong>System</strong> button ~3 s until it chimes &amp; blinks red, then breathes white.</li>
+            <li>Tap <strong>Scan</strong>, then tap the speaker to pair, beep it, and link it automatically.</li>
+          </ol>
+
+          <div class="segmented quad" id="pair-slot-picker" role="group" aria-label="Target speaker slot">
+            <button type="button" class="seg-btn active" data-slot="FL">FL</button>
+            <button type="button" class="seg-btn" data-slot="FR">FR</button>
+            <button type="button" class="seg-btn" data-slot="RL">RL</button>
+            <button type="button" class="seg-btn" data-slot="RR">RR</button>
+          </div>
+
+          <div class="pair-toolbar">
+            <button type="button" id="bt-scan-btn" class="btn primary small">Scan (8 s)</button>
+            <button type="button" id="bt-unpair-btn" class="btn danger small hidden">Forget FL</button>
+            <label class="checkbox-label">
+              <input type="checkbox" id="bt-show-all" />
+              Show non-KALLSUP devices
+            </label>
+          </div>
+
+          <div id="bt-scan-results" class="bt-list">
+            <p class="muted small">Tap Scan while the speaker LED is breathing white.</p>
+          </div>
         </div>
       </section>
 

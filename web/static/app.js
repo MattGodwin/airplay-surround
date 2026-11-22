@@ -16,6 +16,8 @@
   let toastTimer = null;
   let debounceTimers = {};
   let tuningInitialized = false;
+  let selectedPairSlot = "FL";
+  let lastScanDevices = [];
 
   const $ = (id) => document.getElementById(id);
 
@@ -71,11 +73,113 @@
           <span class="spk-badge">${badge}</span>
         </div>
         <div class="spk-meta">${CHANNEL_LABELS[ch]}${extra}</div>
+        <div class="spk-actions">
+          <button type="button" class="spk-mini-btn" data-identify="${ch}" ${sp.connected ? "" : "disabled"}>Beep</button>
+          <button type="button" class="spk-mini-btn" data-open-pair="${ch}">${sp.configured ? "Replace" : "Pair"}</button>
+        </div>
       `;
       grid.appendChild(tile);
     });
 
+    grid.querySelectorAll("[data-identify]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const ch = btn.dataset.identify;
+        btn.disabled = true;
+        try {
+          await api("/api/bluetooth/identify", {
+            method: "POST",
+            body: JSON.stringify({ channel: ch }),
+          });
+          showToast(`Beeping ${ch}...`);
+        } catch (err) {
+          showToast(`Beep failed: ${err.message}`);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    grid.querySelectorAll("[data-open-pair]").forEach((btn) => {
+      btn.addEventListener("click", () => openPairDrawer(btn.dataset.openPair));
+    });
+
     $("speaker-count").textContent = `${connectedCount} / 4 connected`;
+  }
+
+  function setPairSlot(ch) {
+    selectedPairSlot = ch;
+    document.querySelectorAll("#pair-slot-picker .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.slot === ch);
+    });
+    const unpairBtn = $("bt-unpair-btn");
+    const sp = state?.speakers?.[ch];
+    if (unpairBtn) {
+      unpairBtn.textContent = `Forget ${ch}`;
+      unpairBtn.classList.toggle("hidden", !(sp && sp.configured));
+    }
+  }
+
+  function openPairDrawer(slot) {
+    if (slot) setPairSlot(slot);
+    $("pair-drawer").classList.remove("hidden");
+  }
+
+  function renderScanResults() {
+    const root = $("bt-scan-results");
+    const showAll = $("bt-show-all").checked;
+    const list = showAll
+      ? lastScanDevices
+      : lastScanDevices.filter((d) => d.is_kallsup || !d.assigned_channel);
+
+    const filtered = showAll
+      ? list
+      : list.filter((d) => d.is_kallsup);
+
+    const display = filtered.length > 0 ? filtered : (showAll ? list : []);
+    if (display.length === 0) {
+      root.innerHTML = `<p class="muted small">${
+        lastScanDevices.length > 0
+          ? "No KALLSUP devices seen. Tick 'Show non-KALLSUP devices' or re-scan while LED breathes white."
+          : "No Bluetooth devices found. Put speaker in pairing mode and tap Scan."
+      }</p>`;
+      return;
+    }
+
+    root.innerHTML = "";
+    display.forEach((dev) => {
+      const row = document.createElement("div");
+      row.className = `bt-item ${dev.is_kallsup ? "kallsup" : ""}`;
+      const assignedTag = dev.assigned_channel ? ` · Currently ${dev.assigned_channel}` : "";
+      row.innerHTML = `
+        <div class="bt-info">
+          <div class="bt-name">${dev.name}${assignedTag}</div>
+          <div class="bt-mac">${dev.mac}</div>
+        </div>
+        <button type="button" class="btn primary small">Pair as ${selectedPairSlot}</button>
+      `;
+      const pairBtn = row.querySelector("button");
+      pairBtn.addEventListener("click", async () => {
+        pairBtn.disabled = true;
+        pairBtn.textContent = "Pairing...";
+        try {
+          await api("/api/bluetooth/pair", {
+            method: "POST",
+            body: JSON.stringify({ channel: selectedPairSlot, mac: dev.mac }),
+          });
+          showToast(`Paired ${selectedPairSlot} (${dev.name}) — listen for chime!`);
+          // Advance slot automatically to the next unpaired channel
+          const nextUnpaired = CHANNELS.find((c) => c !== selectedPairSlot && !(state?.speakers?.[c]?.configured));
+          if (nextUnpaired) setPairSlot(nextUnpaired);
+          await refresh();
+          renderScanResults();
+        } catch (err) {
+          showToast(`Pairing failed: ${err.message}`);
+          pairBtn.disabled = false;
+          pairBtn.textContent = `Pair as ${selectedPairSlot}`;
+        }
+      });
+      root.appendChild(row);
+    });
   }
 
   function initTuningRows(speakers) {
@@ -224,6 +328,64 @@
     $("lipsync").addEventListener("change", (e) => {
       const ms = Number(e.target.value);
       saveSettings({ lipsync_offset_ms: ms }, `Lip-sync set to ${ms} ms`);
+    });
+
+    $("toggle-pair-btn").addEventListener("click", () => {
+      $("pair-drawer").classList.toggle("hidden");
+    });
+
+    $("close-pair-btn").addEventListener("click", () => {
+      $("pair-drawer").classList.add("hidden");
+    });
+
+    document.querySelectorAll("#pair-slot-picker .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setPairSlot(btn.dataset.slot);
+        if (lastScanDevices.length > 0) renderScanResults();
+      });
+    });
+
+    $("bt-show-all").addEventListener("change", () => {
+      if (lastScanDevices.length > 0) renderScanResults();
+    });
+
+    $("bt-unpair-btn").addEventListener("click", async () => {
+      if (!window.confirm(`Forget and unpair speaker ${selectedPairSlot}?`)) return;
+      const btn = $("bt-unpair-btn");
+      btn.disabled = true;
+      try {
+        await api("/api/bluetooth/unpair", {
+          method: "POST",
+          body: JSON.stringify({ channel: selectedPairSlot }),
+        });
+        showToast(`Removed ${selectedPairSlot}`);
+        await refresh();
+        setPairSlot(selectedPairSlot);
+      } catch (err) {
+        showToast(`Unpair failed: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("bt-scan-btn").addEventListener("click", async () => {
+      const btn = $("bt-scan-btn");
+      btn.disabled = true;
+      btn.textContent = "Scanning...";
+      $("bt-scan-results").innerHTML = `<p class="muted small">Scanning nearby Bluetooth devices (8 s)...</p>`;
+      try {
+        const res = await api("/api/bluetooth/scan", {
+          method: "POST",
+          body: JSON.stringify({ duration: 8 }),
+        });
+        lastScanDevices = res.devices || [];
+        renderScanResults();
+      } catch (err) {
+        $("bt-scan-results").innerHTML = `<p class="error-text">${err.message}</p>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Scan (8 s)";
+      }
     });
 
     $("apply-delays-btn").addEventListener("click", () => {

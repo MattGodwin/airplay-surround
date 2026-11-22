@@ -73,6 +73,12 @@ class TestHTTPServerAndAPI(unittest.TestCase):
                 return 0, "Device AA:BB:CC:DD:EE:02\n\tPaired: yes\n\tConnected: no\n", ""
             if cmd[:3] == ["systemctl", "--user", "is-active"]:
                 return 0, "active\n", ""
+            if cmd == ["bluetoothctl", "devices"]:
+                return 0, (
+                    "Device 11:22:33:44:55:66 Random Phone\n"
+                    "Device AA:BB:CC:DD:EE:03 KALLSUP\n"
+                    "Device AA:BB:CC:DD:EE:01 KALLSUP\n"
+                ), ""
             return 0, "ok\n", ""
 
         self.backend = SurroundBackend(self.tmp, runner=fake_runner, runtime_dir=self.tmp / "runtime")
@@ -179,6 +185,49 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(res["ok"])
         self.assertTrue(any("bt-reconnect.sh" in c[0] for c in self.commands))
+
+    def test_bluetooth_scan_pair_identify_unpair(self) -> None:
+        # Scan prioritizes unassigned KALLSUP first
+        code, res, _ = self._req("/api/bluetooth/scan", method="POST", body={"duration": 5})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        devs = res["devices"]
+        self.assertEqual(devs[0]["mac"], "AA:BB:CC:DD:EE:03")
+        self.assertTrue(devs[0]["is_kallsup"])
+        self.assertIsNone(devs[0]["assigned_channel"])
+        self.assertEqual(devs[1]["assigned_channel"], "FL")
+
+        # Pair RL -> runs pair-speaker.sh then apply-audio.sh
+        code, res, _ = self._req(
+            "/api/bluetooth/pair",
+            method="POST",
+            body={"channel": "RL", "mac": "AA:BB:CC:DD:EE:03"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertTrue(any("pair-speaker.sh" in c[0] and "--mac" in c and "RL" in c for c in self.commands))
+        self.assertTrue(any("apply-audio.sh" in c[0] and "--restart-pipewire" in c for c in self.commands))
+
+        # Invalid MAC rejected
+        code, err, _ = self._req(
+            "/api/bluetooth/pair",
+            method="POST",
+            body={"channel": "RL", "mac": "not-a-mac"},
+        )
+        self.assertEqual(code, 400)
+        self.assertFalse(err["ok"])
+
+        # Identify chime
+        code, res, _ = self._req("/api/bluetooth/identify", method="POST", body={"channel": "FL"})
+        self.assertEqual(code, 200)
+        self.assertTrue(any("identify-speaker.sh" in c[0] and "FL" in c for c in self.commands))
+
+        # Unpair FL clears config/speakers.local
+        code, res, _ = self._req("/api/bluetooth/unpair", method="POST", body={"channel": "FL"})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["removed_mac"], "AA:BB:CC:DD:EE:01")
+        saved = parse_shell_kv(self.tmp / "config" / "speakers.local")
+        self.assertEqual(saved["SPEAKER_FL_MAC"], "")
 
 
 if __name__ == "__main__":

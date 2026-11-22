@@ -239,6 +239,44 @@ class SurroundRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return
 
+        if path == "/api/bluetooth/scan":
+            duration = body.get("duration", 8)
+            try:
+                res = self.server.backend.scan_bluetooth(duration_s=int(duration))
+                self._send_json(res)
+            except (ValueError, RuntimeError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+
+        if path == "/api/bluetooth/pair":
+            try:
+                res = self.server.backend.pair_speaker(
+                    channel=str(body.get("channel", "")),
+                    mac=str(body.get("mac", "")),
+                )
+                status = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY
+                self._send_json(res, status)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+
+        if path == "/api/bluetooth/unpair":
+            try:
+                res = self.server.backend.unpair_speaker(channel=str(body.get("channel", "")))
+                self._send_json(res)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+
+        if path == "/api/bluetooth/identify":
+            try:
+                res = self.server.backend.identify_speaker(channel=str(body.get("channel", "")))
+                status = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY
+                self._send_json(res, status)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+
         self._send_json({"ok": False, "error": "Unknown endpoint"}, HTTPStatus.NOT_FOUND)
 
 
