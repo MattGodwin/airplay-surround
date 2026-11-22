@@ -54,6 +54,7 @@ sudo apt-get install -y --no-install-recommends \
   pipewire-alsa \
   wireplumber \
   libspa-0.2-bluetooth \
+  rtkit \
   python3 \
   sox \
   libsox-fmt-base
