@@ -40,5 +40,7 @@ done
 
 if [[ $RECONNECTED -gt 0 ]]; then
   sleep 2
+  systemctl --user restart filter-chain.service >/dev/null 2>&1 || true
+  sleep 1
   "${REPO_DIR}/scripts/apply-audio.sh" --apply-live >/dev/null 2>&1 || true
 fi

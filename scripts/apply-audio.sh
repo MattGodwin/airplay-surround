@@ -315,6 +315,8 @@ EOF
         node.group         = "quad_bt_${ch_lc}"
         target.object      = "${pw_node}"
         node.dont-fallback = true
+        node.linger        = true
+        node.passive       = true
         audio.position     = [ MONO ]
       }
     }
