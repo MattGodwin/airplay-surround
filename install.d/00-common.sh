@@ -12,6 +12,9 @@ REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 CONFIG_DIR="${REPO_DIR}/config"
 STATE_RUNTIME_DIR="/run/user/$(id -u)/airplay-surround"
 
+# Ensure /usr/sbin and /sbin are on PATH (Debian non-root SSH omits sbin for ufw/rfkill/hciconfig)
+export PATH="${PATH}:/usr/local/sbin:/usr/sbin:/sbin"
+
 # Ensure user systemd / PipeWire env vars work cleanly over non-interactive SSH
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
