@@ -82,9 +82,10 @@ ms_to_sec() {
 
 render_pipewire() {
   local pw_dir="${HOME}/.config/pipewire/pipewire.conf.d"
+  local fc_dir="${HOME}/.config/pipewire/filter-chain.conf.d"
   local cli_dir="${HOME}/.config/pipewire/client.conf.d"
   local pulse_dir="${HOME}/.config/pipewire/pipewire-pulse.conf.d"
-  mkdir -p "$pw_dir" "$cli_dir" "$pulse_dir"
+  mkdir -p "$pw_dir" "$fc_dir" "$cli_dir" "$pulse_dir"
 
   # 1. Clock quantum / headroom tuning
   cat > "${pw_dir}/10-airplay-surround-clock.conf" <<EOF
@@ -97,16 +98,15 @@ context.properties = {
 }
 EOF
 
-  # Remove any legacy split drop-in files so only one unified context.modules file exists
-  rm -f "${pw_dir}/20-airplay-surround-quad.conf" \
+  # Remove legacy split files
+  rm -f "${pw_dir}/20-airplay-surround.conf" \
+        "${pw_dir}/20-airplay-surround-quad.conf" \
         "${pw_dir}/25-airplay-surround-eq.conf" \
         "${pw_dir}/30-airplay-surround-upmix-fc.conf"
 
-  # 2. Unified PipeWire surround config: quad_sink (context.objects) + EQ + upmix + 4 loopbacks (single context.modules)
-  {
-    cat <<'EOF'
+  # 2. Persistent 4.0 quad_sink in pipewire.conf.d (stays alive across EQ/delay/speaker reloads)
+  cat > "${pw_dir}/20-airplay-surround-sink.conf" <<'EOF'
 # Managed by airplay-surround (scripts/apply-audio.sh)
-# Unified PipeWire config: 4.0 quad_sink + optional 6-stage KALLSUP EQ + optional L-R upmix + 4 non-fallback mono loopbacks.
 context.objects = [
   {
     factory = adapter
@@ -127,11 +127,17 @@ context.objects = [
     }
   }
 ]
+EOF
 
+  # 3. EQ, optional L-R filter-chain upmix, and 4 non-fallback mono loopbacks in filter-chain.conf.d
+  # Runs inside PipeWire's official filter-chain.service so updating EQ/delays/speakers NEVER drops BT!
+  {
+    cat <<'EOF'
+# Managed by airplay-surround (scripts/apply-audio.sh)
 context.modules = [
 EOF
 
-    # 2a. 6-Stage Biquad Parametric EQ (auto-cloned across FL FR RL RR by PipeWire)
+    # 3a. 6-Stage Biquad Parametric EQ (auto-cloned across FL FR RL RR by PipeWire)
     if [[ "$EQ_ENABLED" == "1" ]]; then
       local hpf_freq="$EQ_HPF_HZ"
       if [[ "$EQ_HPF_ENABLED" != "1" ]]; then
@@ -219,7 +225,7 @@ EOF
 EOF
     fi
 
-    # 2b. Optional Filter-Chain L-R Upmixer
+    # 3b. Optional Filter-Chain L-R Upmixer
     if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
       local rear_delay_sec
       rear_delay_sec="$(ms_to_sec "$UPMIX_REAR_DELAY_MS")"
@@ -269,7 +275,7 @@ EOF
 EOF
     fi
 
-    # 2c. 4 Non-Fallback Mono Loopbacks (one per configured KALLSUP speaker)
+    # 3c. 4 Non-Fallback Mono Loopbacks (one per configured KALLSUP speaker)
     for ch in FL FR RL RR; do
       local ch_lc="${ch,,}"
       local mac_var="SPEAKER_${ch}_MAC"
@@ -285,29 +291,28 @@ EOF
 
       local pw_node
       pw_node="$(mac_to_pw_node "$mac" "$explicit_node")"
-      local delay_sec
-      delay_sec="$(ms_to_sec "$delay_ms")"
+      local delay_line=""
+      if [[ "$delay_ms" != "0" && "$delay_ms" != "0.0" ]]; then
+        delay_line="target.delay.sec = $(ms_to_sec "$delay_ms")"
+      fi
 
       cat <<EOF
   {
     name = libpipewire-module-loopback
     args = {
       node.description = "Surround ${ch} Loopback"
-      target.delay.sec = ${delay_sec}
-      audio.channels   = 1
+      ${delay_line}
       capture.props = {
         node.name           = "quad_loopback_${ch_lc}.in"
         target.object       = "quad_sink"
         stream.capture.sink = true
         stream.dont-remix   = true
-        node.passive        = true
         audio.position      = [ ${ch} ]
       }
       playback.props = {
         node.name          = "quad_loopback_${ch_lc}.out"
         target.object      = "${pw_node}"
         node.dont-fallback = true
-        node.passive       = true
         audio.position     = [ MONO ]
       }
     }
@@ -316,12 +321,12 @@ EOF
     done
 
     printf ']\n'
-  } > "${pw_dir}/20-airplay-surround.conf"
+  } > "${fc_dir}/20-airplay-surround-routing.conf"
 
-  # 3. Client-side PSD upmix drop-ins (when UPMIX_MODE=psd)
+  # 4. Client-side PSD upmix drop-ins (when UPMIX_MODE=psd)
   if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
     rm -f "${cli_dir}/20-airplay-surround-upmix.conf" "${pulse_dir}/20-airplay-surround-upmix.conf"
-    log_ok "Rendered unified PipeWire config (EQ=${EQ_ENABLED}, L-R filter-chain upmix)"
+    log_ok "Rendered PipeWire routing (EQ=${EQ_ENABLED}, L-R filter-chain upmix)"
   else
     local upmix_conf
     upmix_conf=$(cat <<EOF
@@ -335,7 +340,7 @@ EOF
 )
     printf '%s\n' "$upmix_conf" > "${cli_dir}/20-airplay-surround-upmix.conf"
     printf '%s\n' "$upmix_conf" > "${pulse_dir}/20-airplay-surround-upmix.conf"
-    log_ok "Rendered unified PipeWire config (EQ=${EQ_ENABLED}, PSD upmix rear-delay=${UPMIX_REAR_DELAY_MS}ms)"
+    log_ok "Rendered PipeWire routing (EQ=${EQ_ENABLED}, PSD upmix rear-delay=${UPMIX_REAR_DELAY_MS}ms)"
   fi
 }
 
@@ -480,8 +485,18 @@ if [[ $DO_RENDER_PW -eq 1 ]]; then
 fi
 
 if [[ $DO_RESTART_PW -eq 1 ]]; then
-  log_info "Restarting PipeWire & WirePlumber..."
-  systemctl --user restart pipewire pipewire-pulse wireplumber
+  # Only restart core pipewire/wireplumber if quad_sink does not exist yet;
+  # otherwise restart filter-chain.service alone so Bluetooth connections NEVER drop!
+  if find_pw_node_id "quad_sink" >/dev/null 2>&1; then
+    log_info "Reloading PipeWire filter-chain (EQ & speaker loopbacks — keeping Bluetooth connected)..."
+    systemctl --user enable --now filter-chain.service >/dev/null 2>&1 || true
+    systemctl --user restart filter-chain.service
+  else
+    log_info "Restarting PipeWire, WirePlumber, and filter-chain..."
+    systemctl --user restart pipewire pipewire-pulse wireplumber
+    systemctl --user enable --now filter-chain.service >/dev/null 2>&1 || true
+    systemctl --user restart filter-chain.service
+  fi
   for _ in $(seq 1 16); do
     if find_pw_node_id "$TARGET_SINK" >/dev/null 2>&1; then
       break

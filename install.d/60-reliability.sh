@@ -43,6 +43,7 @@ systemctl --user enable \
   pipewire.service \
   pipewire-pulse.service \
   wireplumber.service \
+  filter-chain.service \
   airplay-surround-bt-reconnect.timer \
   airplay-surround-audio-apply.service \
   airplay-surround-shairport.service \
