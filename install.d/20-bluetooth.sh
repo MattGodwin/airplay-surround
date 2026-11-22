@@ -262,6 +262,28 @@ if command -v iw >/dev/null 2>&1; then
   sudo iw dev wlan0 set power_save off 2>/dev/null || true
 fi
 
+# Support ASUS USB-BT400 (Broadcom BCM20702A1 0b05:17cb) if plugged in, unblock all BT radios,
+# and disable SNIFF/RSWITCH link policy on all adapters so A2DP streams don't pause.
+if lsusb 2>/dev/null | grep -qi '0b05:17cb'; then
+  BCM_FW="/lib/firmware/brcm/BCM20702A1-0b05-17cb.hcd"
+  if [[ ! -f "$BCM_FW" ]]; then
+    log_info "Installing Broadcom BCM20702A1 firmware for ASUS USB-BT400..."
+    sudo curl -fsSL "https://raw.githubusercontent.com/winterheart/broadcom-bt-firmware/master/brcm/BCM20702A1-0b05-17cb.hcd" -o "$BCM_FW"
+    sudo chmod 0644 "$BCM_FW"
+    sudo modprobe -r btusb 2>/dev/null || true
+    sleep 1
+    sudo modprobe btusb || true
+    sleep 2
+  fi
+fi
+sudo rfkill unblock bluetooth 2>/dev/null || true
+for hci in /sys/class/bluetooth/hci*; do
+  [[ -e "$hci" ]] || continue
+  hci_name="$(basename "$hci")"
+  sudo hciconfig "$hci_name" up 2>/dev/null || true
+  sudo hciconfig "$hci_name" lp NONE 2>/dev/null || true
+done
+
 mkdir -p "${HOME}/.config/systemd/user/wireplumber.service.d"
 cat > "${HOME}/.config/systemd/user/wireplumber.service.d/10-airplay-surround-multi-sbc.conf" <<EOF
 # Managed by airplay-surround: load 6-endpoint SBC plugin ahead of system SPA plugins

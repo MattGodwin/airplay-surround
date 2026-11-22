@@ -134,3 +134,56 @@ rear_preset_db() {
     *)      printf -- '0.0'  ;;
   esac
 }
+
+# Resolve hciN (e.g. hci0, hci1) to its Bluetooth controller BD_ADDR
+bt_adapter_mac() {
+  local adapter="${1:-hci0}"
+  if [[ "$adapter" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]]; then
+    printf '%s' "${adapter^^}"
+    return 0
+  fi
+  hciconfig "$adapter" 2>/dev/null | awk '/BD Address:/ {print toupper($3); exit}' || true
+}
+
+# Run a bluetoothctl query on a specific adapter (hci0/hci1) via D-Bus or select
+bt_device_info() {
+  local mac="${1^^}"
+  local adapter="${2:-hci0}"
+  local obj="/org/bluez/${adapter}/dev_${mac//:/_}"
+  if command -v busctl >/dev/null 2>&1; then
+    local props
+    if props="$(busctl introspect org.bluez "$obj" org.bluez.Device1 2>/dev/null)"; then
+      printf '%s\n' "$props" | awk '
+        /^\.Connected / { print "Connected:", ($3 == "true" ? "yes" : "no") }
+        /^\.Paired /    { print "Paired:", ($3 == "true" ? "yes" : "no") }
+        /^\.Bonded /    { print "Bonded:", ($3 == "true" ? "yes" : "no") }
+        /^\.Trusted /   { print "Trusted:", ($3 == "true" ? "yes" : "no") }
+      '
+      return 0
+    fi
+  fi
+  local ctrl_mac
+  ctrl_mac="$(bt_adapter_mac "$adapter")"
+  if [[ -n "$ctrl_mac" ]]; then
+    (printf 'select %s\ninfo %s\nquit\n' "$ctrl_mac" "$mac") | timeout 5 bluetoothctl 2>/dev/null || true
+  else
+    bluetoothctl info "$mac" 2>/dev/null || true
+  fi
+}
+
+# Connect a Bluetooth device on a specific adapter (hci0/hci1)
+bt_device_connect() {
+  local mac="${1^^}"
+  local adapter="${2:-hci0}"
+  local obj="/org/bluez/${adapter}/dev_${mac//:/_}"
+  if command -v busctl >/dev/null 2>&1; then
+    timeout 12 busctl call org.bluez "$obj" org.bluez.Device1 Connect >/dev/null 2>&1 && return 0
+  fi
+  local ctrl_mac
+  ctrl_mac="$(bt_adapter_mac "$adapter")"
+  if [[ -n "$ctrl_mac" ]]; then
+    (printf 'select %s\nconnect %s\n' "$ctrl_mac" "$mac"; sleep 6; printf 'quit\n') | timeout 12 bluetoothctl >/dev/null 2>&1
+  else
+    timeout 12 bluetoothctl connect "$mac" >/dev/null 2>&1
+  fi
+}

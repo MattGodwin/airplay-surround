@@ -16,10 +16,12 @@ flock -n 9 || exit 0
 RECONNECTED=0
 for ch in FL FR RL RR; do
   mac_var="SPEAKER_${ch}_MAC"
+  adp_var="SPEAKER_${ch}_ADAPTER"
   mac="${!mac_var:-}"
+  adapter="${!adp_var:-hci0}"
   [[ -n "$mac" ]] || continue
 
-  info="$(bluetoothctl info "$mac" 2>/dev/null || true)"
+  info="$(bt_device_info "$mac" "$adapter" 2>/dev/null || true)"
   if printf '%s\n' "$info" | grep -q 'Connected: yes'; then
     continue
   fi
@@ -27,9 +29,9 @@ for ch in FL FR RL RR; do
     continue
   fi
 
-  # Quiet reconnect attempt with bounded timeout so a sleeping speaker never stalls the loop
-  if timeout 10 bluetoothctl connect "$mac" >/dev/null 2>&1; then
-    log_info "Reconnected speaker ${ch} (${mac})"
+  # Quiet reconnect attempt with bounded timeout on the speaker's assigned adapter
+  if bt_device_connect "$mac" "$adapter"; then
+    log_info "Reconnected speaker ${ch} (${mac} on ${adapter})"
     RECONNECTED=$((RECONNECTED + 1))
     # Brief pause between speakers to avoid Bluetooth paging collisions
     sleep 1

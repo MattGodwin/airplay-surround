@@ -117,11 +117,13 @@ if command -v pw-dump >/dev/null 2>&1; then
       continue
     fi
 
-    # Check Bluetooth connection
-    if bluetoothctl info "$mac" 2>/dev/null | grep -q 'Connected: yes'; then
-      pass "Speaker ${ch} (${mac}) Bluetooth connected"
+    # Check Bluetooth connection on the speaker's assigned adapter (hci0 or hci1)
+    adp_var="SPEAKER_${ch}_ADAPTER"
+    adapter="${!adp_var:-hci0}"
+    if bt_device_info "$mac" "$adapter" 2>/dev/null | grep -q 'Connected: yes'; then
+      pass "Speaker ${ch} (${mac} on ${adapter}) Bluetooth connected"
     else
-      fail "Speaker ${ch} (${mac}) Bluetooth disconnected"
+      fail "Speaker ${ch} (${mac} on ${adapter}) Bluetooth disconnected"
     fi
 
     # Check loopback node exists and is linked to speaker's bluez_output node
