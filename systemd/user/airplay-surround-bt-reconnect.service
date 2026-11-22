@@ -1,0 +1,9 @@
+[Unit]
+Description=AirPlay Surround — Quiet Bluetooth speaker reconnect
+After=bluetooth.target wireplumber.service
+
+[Service]
+Type=oneshot
+ExecStart=@REPO_DIR@/scripts/bt-reconnect.sh
+StandardOutput=journal
+StandardError=journal

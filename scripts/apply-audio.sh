@@ -1,0 +1,316 @@
+#!/usr/bin/env bash
+# Render PipeWire & Shairport Sync configs from config/*.local and apply live volumes/trims.
+#
+# Usage:
+#   ./scripts/apply-audio.sh --render-pipewire [--restart-pipewire]
+#   ./scripts/apply-audio.sh --render-shairport [--restart-shairport]
+#   ./scripts/apply-audio.sh --apply-live
+#   ./scripts/apply-audio.sh --all
+
+set -euo pipefail
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../install.d/00-common.sh
+source "${REPO_DIR}/install.d/00-common.sh"
+
+load_configs
+
+DO_RENDER_PW=0
+DO_RESTART_PW=0
+DO_RENDER_SP=0
+DO_RESTART_SP=0
+DO_APPLY_LIVE=0
+
+if [[ $# -eq 0 ]]; then
+  DO_APPLY_LIVE=1
+fi
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --render-pipewire)   DO_RENDER_PW=1 ;;
+    --restart-pipewire)  DO_RESTART_PW=1; DO_APPLY_LIVE=1 ;;
+    --render-shairport)  DO_RENDER_SP=1 ;;
+    --restart-shairport) DO_RESTART_SP=1 ;;
+    --apply-live)        DO_APPLY_LIVE=1 ;;
+    --all)               DO_RENDER_PW=1; DO_RESTART_PW=1; DO_RENDER_SP=1; DO_RESTART_SP=1; DO_APPLY_LIVE=1 ;;
+    *) die "Unknown flag: $1" ;;
+  esac
+  shift
+done
+
+UPMIX_MODE="${UPMIX_MODE:-psd}"
+UPMIX_REAR_DELAY_MS="${UPMIX_REAR_DELAY_MS:-15}"
+AIRPLAY_NAME="${AIRPLAY_NAME:-Surround Speakers}"
+SHAIRPORT_BACKEND="${SHAIRPORT_BACKEND:-pw}"
+LIPSYNC_OFFSET_MS="${LIPSYNC_OFFSET_MS:--200}"
+MASTER_VOLUME_PCT="${MASTER_VOLUME_PCT:-75}"
+REAR_PRESET="${REAR_PRESET:-medium}"
+
+TARGET_SINK="quad_sink"
+if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
+  TARGET_SINK="quad_upmix_in"
+fi
+
+ms_to_sec() {
+  python3 -c "import sys; print(f'{float(sys.argv[1]) / 1000.0:.4f}')" "$1"
+}
+
+render_pipewire() {
+  local pw_dir="${HOME}/.config/pipewire/pipewire.conf.d"
+  local cli_dir="${HOME}/.config/pipewire/client.conf.d"
+  local pulse_dir="${HOME}/.config/pipewire/pipewire-pulse.conf.d"
+  mkdir -p "$pw_dir" "$cli_dir" "$pulse_dir"
+
+  # 1. Clock quantum / headroom tuning
+  cat > "${pw_dir}/10-airplay-surround-clock.conf" <<EOF
+# Managed by airplay-surround (scripts/apply-audio.sh)
+context.properties = {
+  default.clock.rate        = 48000
+  default.clock.quantum     = ${PW_CLOCK_QUANTUM:-1024}
+  default.clock.min-quantum = ${PW_CLOCK_MIN_QUANTUM:-512}
+  default.clock.max-quantum = ${PW_CLOCK_MAX_QUANTUM:-2048}
+}
+EOF
+
+  # 2. quad_sink (4.0 virtual sink) + 4 non-fallback mono loopbacks (one per speaker)
+  {
+    cat <<'EOF'
+# Managed by airplay-surround (scripts/apply-audio.sh)
+# Virtual 4.0 Surround sink + 4 dedicated non-fallback mono loopbacks to KALLSUP BT speakers.
+context.modules = [
+  {
+    name = libpipewire-module-adapter
+    args = {
+      factory.name           = support.null-audio-sink
+      node.name              = "quad_sink"
+      node.description       = "Surround"
+      media.class            = Audio/Sink
+      object.linger          = true
+      audio.channels         = 4
+      audio.position         = [ FL FR RL RR ]
+      monitor.channel-volumes = true
+      adapter.auto-port-config = {
+        mode     = dsp
+        monitor  = true
+        position = preserve
+      }
+    }
+  }
+EOF
+
+    for ch in FL FR RL RR; do
+      local ch_lc="${ch,,}"
+      local mac_var="SPEAKER_${ch}_MAC"
+      local node_var="SPEAKER_${ch}_NODE"
+      local delay_var="DELAY_${ch}_MS"
+      local mac="${!mac_var:-}"
+      local explicit_node="${!node_var:-}"
+      local delay_ms="${!delay_var:-0}"
+
+      if [[ -z "$mac" && -z "$explicit_node" ]]; then
+        continue
+      fi
+
+      local pw_node
+      pw_node="$(mac_to_pw_node "$mac" "$explicit_node")"
+      local delay_sec
+      delay_sec="$(ms_to_sec "$delay_ms")"
+
+      cat <<EOF
+  {
+    name = libpipewire-module-loopback
+    args = {
+      node.description = "Surround ${ch} Loopback"
+      target.delay.sec = ${delay_sec}
+      capture.props = {
+        node.name           = "quad_loopback_${ch_lc}.in"
+        target.object       = "quad_sink"
+        stream.capture.sink = true
+        stream.dont-remix   = true
+        node.passive        = true
+        audio.position      = [ ${ch} ]
+      }
+      playback.props = {
+        node.name          = "quad_loopback_${ch_lc}.out"
+        target.object      = "${pw_node}"
+        node.dont-fallback = true
+        node.passive       = true
+        audio.position     = [ MONO ]
+      }
+    }
+  }
+EOF
+    done
+
+    printf ']\n'
+  } > "${pw_dir}/20-airplay-surround-quad.conf"
+
+  # 3. Stereo -> Quad upmix (built-in PSD preferred, filter-chain fallback)
+  if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
+    rm -f "${cli_dir}/20-airplay-surround-upmix.conf" "${pulse_dir}/20-airplay-surround-upmix.conf"
+    local rear_delay_sec
+    rear_delay_sec="$(ms_to_sec "$UPMIX_REAR_DELAY_MS")"
+    sed "s|\"Delay (s)\" = 0.015|\"Delay (s)\" = ${rear_delay_sec}|g" \
+      "${CONFIG_DIR}/pipewire/30-upmix-filter-chain.conf.example" \
+      > "${pw_dir}/30-airplay-surround-upmix-fc.conf"
+    log_ok "Rendered PipeWire filter-chain stereo->quad upmix (delay=${rear_delay_sec}s)"
+  else
+    rm -f "${pw_dir}/30-airplay-surround-upmix-fc.conf"
+    local upmix_conf
+    upmix_conf=$(cat <<EOF
+# Managed by airplay-surround (scripts/apply-audio.sh)
+stream.properties = {
+  channelmix.upmix        = true
+  channelmix.upmix-method = psd
+  channelmix.rear-delay   = ${UPMIX_REAR_DELAY_MS}.0
+}
+EOF
+)
+    printf '%s\n' "$upmix_conf" > "${cli_dir}/20-airplay-surround-upmix.conf"
+    printf '%s\n' "$upmix_conf" > "${pulse_dir}/20-airplay-surround-upmix.conf"
+    log_ok "Rendered PipeWire PSD upmix (rear-delay=${UPMIX_REAR_DELAY_MS}ms)"
+  fi
+}
+
+render_shairport() {
+  local sp_dir="${HOME}/.config/shairport-sync"
+  mkdir -p "$sp_dir"
+
+  local offset_sec
+  offset_sec="$(ms_to_sec "$LIPSYNC_OFFSET_MS")"
+
+  # Auto-fallback to pa if shairport-sync lacks pw backend
+  local backend="$SHAIRPORT_BACKEND"
+  if [[ "$backend" == "pw" ]] && command -v shairport-sync >/dev/null 2>&1; then
+    local ver
+    ver="$(shairport-sync -V 2>&1 || true)"
+    if [[ "$ver" != *pw* && "$ver" != *pipewire* ]]; then
+      log_warn "shairport-sync binary lacks pw backend; falling back to pa (pipewire-pulse)"
+      backend="pa"
+    fi
+  fi
+
+  cat > "${sp_dir}/shairport-sync.conf" <<EOF
+// Managed by airplay-surround (scripts/apply-audio.sh)
+general = {
+  name = "${AIRPLAY_NAME}";
+  output_backend = "${backend}";
+  audio_backend_latency_offset_in_seconds = ${offset_sec};
+  interpolation = "soxr";
+  volume_range_db = 60;
+};
+
+pw = {
+  application_name = "AirPlay Surround";
+  node_name = "AirPlay Surround";
+  sink_target = "${TARGET_SINK}";
+};
+
+pa = {
+  application_name = "AirPlay Surround";
+  sink = "${TARGET_SINK}";
+};
+
+sessioncontrol = {
+  run_this_before_entering_active_state = "${REPO_DIR}/scripts/shairport-hook.sh active";
+  run_this_after_exiting_active_state = "${REPO_DIR}/scripts/shairport-hook.sh idle";
+  wait_for_completion = "no";
+};
+EOF
+  log_ok "Rendered ${sp_dir}/shairport-sync.conf (name=\"${AIRPLAY_NAME}\", backend=${backend}, offset=${offset_sec}s, target=${TARGET_SINK})"
+}
+
+find_pw_node_id() {
+  local target_name="$1"
+  command -v pw-dump >/dev/null 2>&1 || return 1
+  pw-dump Node 2>/dev/null | python3 -c '
+import json, sys
+want = sys.argv[1]
+try:
+    objs = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+for o in objs:
+    props = (o.get("info") or {}).get("props") or {}
+    if props.get("node.name") == want:
+        print(o["id"])
+        sys.exit(0)
+sys.exit(1)
+' "$target_name"
+}
+
+apply_live() {
+  if ! command -v wpctl >/dev/null 2>&1; then
+    log_warn "wpctl not found; skipping live audio parameter application."
+    return 0
+  fi
+
+  # 1. Set default sink
+  local sink_id
+  if sink_id="$(find_pw_node_id "$TARGET_SINK" 2>/dev/null)"; then
+    wpctl set-default "$sink_id" || true
+    log_info "Default sink set to ${TARGET_SINK} (id=${sink_id})"
+  fi
+
+  # 2. Apply master volume to quad_sink
+  local quad_id
+  if quad_id="$(find_pw_node_id "quad_sink" 2>/dev/null)"; then
+    local master_lin
+    master_lin="$(python3 -c "import sys; v=max(0,min(100,float(sys.argv[1]))); print(f'{v/100.0:.3f}')" "$MASTER_VOLUME_PCT")"
+    wpctl set-volume "$quad_id" "$master_lin" || true
+    wpctl set-mute "$quad_id" 0 || true
+    log_info "Master volume set to ${MASTER_VOLUME_PCT}% on quad_sink"
+  fi
+
+  # 3. Apply per-speaker trims (+ rear preset dB on RL/RR) to loopback playback nodes
+  local rear_db
+  rear_db="$(rear_preset_db "$REAR_PRESET")"
+  for ch in FL FR RL RR; do
+    local ch_lc="${ch,,}"
+    local trim_var="TRIM_${ch}_DB"
+    local trim_db="${!trim_var:-0.0}"
+    local total_db="$trim_db"
+    if [[ "$ch" == "RL" || "$ch" == "RR" ]]; then
+      total_db="$(python3 -c "import sys; print(f'{float(sys.argv[1])+float(sys.argv[2]):.2f}')" "$trim_db" "$rear_db")"
+    fi
+    local lin_gain
+    lin_gain="$(db_to_linear "$total_db")"
+
+    local lb_id
+    if lb_id="$(find_pw_node_id "quad_loopback_${ch_lc}.out" 2>/dev/null)"; then
+      wpctl set-volume "$lb_id" "$lin_gain" || true
+      wpctl set-mute "$lb_id" 0 || true
+      log_info "Speaker ${ch}: total=${total_db} dB (linear=${lin_gain}) on node ${lb_id}"
+    fi
+  done
+}
+
+if [[ $DO_RENDER_PW -eq 1 ]]; then
+  render_pipewire
+fi
+
+if [[ $DO_RESTART_PW -eq 1 ]]; then
+  log_info "Restarting PipeWire & WirePlumber..."
+  systemctl --user restart pipewire pipewire-pulse wireplumber
+  # Wait up to 8s for quad_sink to come online
+  for _ in $(seq 1 16); do
+    if find_pw_node_id "quad_sink" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.5
+  done
+fi
+
+if [[ $DO_RENDER_SP -eq 1 ]]; then
+  render_shairport
+fi
+
+if [[ $DO_RESTART_SP -eq 1 ]]; then
+  if systemctl --user list-unit-files airplay-surround-shairport.service >/dev/null 2>&1; then
+    systemctl --user restart airplay-surround-shairport.service || true
+    log_info "Restarted airplay-surround-shairport.service"
+  fi
+fi
+
+if [[ $DO_APPLY_LIVE -eq 1 ]]; then
+  apply_live
+fi

@@ -1,0 +1,13 @@
+[Unit]
+Description=AirPlay Surround — Apply default sink, volume, and speaker trims
+After=pipewire.service wireplumber.service
+Wants=pipewire.service wireplumber.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sleep 3
+ExecStart=@REPO_DIR@/scripts/apply-audio.sh --apply-live
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target

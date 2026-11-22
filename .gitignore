@@ -1,0 +1,33 @@
+# Machine-specific settings (never commit)
+config/*.local
+
+# Secrets, keys, and environment files
+.env
+.env.*
+*.key
+*.pem
+*.pub
+id_ed25519*
+id_rsa*
+
+# Backups and logs
+*.bak
+*.log
+logs/
+/tmp/
+
+# Build artifacts and caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+*.wav
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

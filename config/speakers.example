@@ -1,0 +1,26 @@
+# Machine-specific Bluetooth speaker mapping.
+# Copy to config/speakers.local (git-ignored) and fill in during Stage 1.
+#
+# Format:
+#   SPEAKER_<CH>_MAC="AA:BB:CC:DD:EE:FF"
+#   SPEAKER_<CH>_NODE="bluez_output.AA_BB_CC_DD_EE_FF.1"  # optional; auto-derived if blank
+#   SPEAKER_<CH>_ADAPTER="hci0"                           # optional; use hci1 if a USB BT dongle is added
+
+SPEAKER_FL_MAC=""
+SPEAKER_FL_NODE=""
+SPEAKER_FL_ADAPTER="hci0"
+
+SPEAKER_FR_MAC=""
+SPEAKER_FR_NODE=""
+SPEAKER_FR_ADAPTER="hci0"
+
+SPEAKER_RL_MAC=""
+SPEAKER_RL_NODE=""
+SPEAKER_RL_ADAPTER="hci0"
+
+SPEAKER_RR_MAC=""
+SPEAKER_RR_NODE=""
+SPEAKER_RR_ADAPTER="hci0"
+
+# Set to "1" if a second Bluetooth USB adapter (e.g. Realtek RTL8761B / TP-Link UB500) is in use
+DUAL_ADAPTER="0"

@@ -1,0 +1,185 @@
+"""Unit and HTTP API tests for web/backend.py and web/server.py."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from typing import List, Tuple
+
+REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_DIR / "web"))
+
+from backend import (  # noqa: E402
+    SurroundBackend,
+    hash_pin,
+    is_lan_ip,
+    parse_shell_kv,
+    update_shell_kv,
+    verify_pin,
+)
+from server import SurroundHTTPServer  # noqa: E402
+
+
+class TestBackendHelpers(unittest.TestCase):
+    def test_is_lan_ip(self) -> None:
+        self.assertTrue(is_lan_ip("127.0.0.1"))
+        self.assertTrue(is_lan_ip("::1"))
+        self.assertTrue(is_lan_ip("192.168.1.42"))
+        self.assertTrue(is_lan_ip("10.0.0.5"))
+        self.assertTrue(is_lan_ip("172.16.5.9"))
+        self.assertTrue(is_lan_ip("fe80::1%eth0"))
+        self.assertFalse(is_lan_ip("8.8.8.8"))
+        self.assertFalse(is_lan_ip("1.1.1.1"))
+        self.assertFalse(is_lan_ip("not-an-ip"))
+
+    def test_pin_hash_and_verify(self) -> None:
+        h = hash_pin("2468")
+        self.assertTrue(verify_pin("2468", h))
+        self.assertFalse(verify_pin("0000", h))
+        self.assertTrue(verify_pin("anything", ""))  # Empty hash = PIN disabled
+
+
+class TestHTTPServerAndAPI(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="airplay-web-test-"))
+        shutil.copytree(REPO_DIR / "config", self.tmp / "config")
+        (self.tmp / "runtime").mkdir()
+        (self.tmp / "runtime" / "airplay.state").write_text("active 2026-11-22T18:00:00Z\n", encoding="utf-8")
+
+        # Seed speakers.local with two speakers (FL connected, FR offline)
+        update_shell_kv(
+            self.tmp / "config" / "speakers.local",
+            {
+                "SPEAKER_FL_MAC": "AA:BB:CC:DD:EE:01",
+                "SPEAKER_FR_MAC": "AA:BB:CC:DD:EE:02",
+            },
+            template=self.tmp / "config" / "speakers.example",
+        )
+
+        self.commands: List[List[str]] = []
+
+        def fake_runner(cmd: List[str]) -> Tuple[int, str, str]:
+            self.commands.append(cmd)
+            if cmd[:2] == ["bluetoothctl", "info"]:
+                if cmd[2] == "AA:BB:CC:DD:EE:01":
+                    return 0, "Device AA:BB:CC:DD:EE:01\n\tPaired: yes\n\tConnected: yes\n\tBattery Percentage: 0x50 (80)\n", ""
+                return 0, "Device AA:BB:CC:DD:EE:02\n\tPaired: yes\n\tConnected: no\n", ""
+            if cmd[:3] == ["systemctl", "--user", "is-active"]:
+                return 0, "active\n", ""
+            return 0, "ok\n", ""
+
+        self.backend = SurroundBackend(self.tmp, runner=fake_runner, runtime_dir=self.tmp / "runtime")
+        self.server = SurroundHTTPServer(("127.0.0.1", 0), self.backend, static_dir=REPO_DIR / "web" / "static")
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _req(self, path: str, method: str = "GET", body: dict | None = None, cookie: str | None = None):
+        headers = {"Content-Type": "application/json"}
+        if cookie:
+            headers["Cookie"] = cookie
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8")), resp.headers
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode("utf-8")), e.headers
+
+    def test_health_and_static_index(self) -> None:
+        code, data, _ = self._req("/api/health")
+        self.assertEqual(code, 200)
+        self.assertTrue(data["ok"])
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=5) as resp:
+            html = resp.read().decode("utf-8")
+            self.assertEqual(resp.status, 200)
+            self.assertIn("AirPlay Surround", html)
+
+    def test_status_and_settings_update(self) -> None:
+        code, status, _ = self._req("/api/status")
+        self.assertEqual(code, 200)
+        self.assertTrue(status["airplay"]["playing"])
+        self.assertTrue(status["speakers"]["FL"]["connected"])
+        self.assertEqual(status["speakers"]["FL"]["battery"], 80)
+        self.assertFalse(status["speakers"]["FR"]["connected"])
+
+        # Live-only update (volume + rear preset + trim) should not restart PipeWire or Shairport
+        code, res, _ = self._req(
+            "/api/settings",
+            method="POST",
+            body={
+                "master_volume": 62,
+                "rear_preset": "loud",
+                "speakers": {"RL": {"trim_db": -2.5}},
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res["applied_flags"], ["--apply-live"])
+        saved = parse_shell_kv(self.tmp / "config" / "audio.local")
+        self.assertEqual(saved["MASTER_VOLUME_PCT"], "62")
+        self.assertEqual(saved["REAR_PRESET"], "loud")
+        self.assertEqual(saved["TRIM_RL_DB"], "-2.5")
+
+        # Lip-sync update should re-render and restart Shairport Sync
+        code, res, _ = self._req("/api/settings", method="POST", body={"lipsync_offset_ms": -184})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["settings"]["lipsync_offset_ms"], -180)  # Rounded to 10 ms step
+        self.assertIn("--render-shairport", res["applied_flags"])
+        self.assertIn("--restart-shairport", res["applied_flags"])
+
+        # Delay update should re-render and restart PipeWire
+        code, res, _ = self._req("/api/settings", method="POST", body={"speakers": {"FL": {"delay_ms": 22}}})
+        self.assertEqual(code, 200)
+        self.assertIn("--render-pipewire", res["applied_flags"])
+        self.assertIn("--restart-pipewire", res["applied_flags"])
+
+        # Out-of-range validation
+        code, err, _ = self._req("/api/settings", method="POST", body={"lipsync_offset_ms": 500})
+        self.assertEqual(code, 400)
+        self.assertFalse(err["ok"])
+
+    def test_actions_and_pin_auth(self) -> None:
+        # Enable PIN
+        update_shell_kv(
+            self.tmp / "config" / "web.local",
+            {"WEB_PIN_HASH": hash_pin("4321")},
+            template=self.tmp / "config" / "web.example",
+        )
+
+        # Unauthenticated status fails with 401
+        code, data, _ = self._req("/api/status")
+        self.assertEqual(code, 401)
+        self.assertTrue(data["pin_required"])
+
+        # Wrong PIN fails
+        code, _, _ = self._req("/api/auth/login", method="POST", body={"pin": "9999"})
+        self.assertEqual(code, 401)
+
+        # Correct PIN succeeds and returns cookie
+        code, _, hdrs = self._req("/api/auth/login", method="POST", body={"pin": "4321"})
+        self.assertEqual(code, 200)
+        cookie = hdrs.get("Set-Cookie", "").split(";", 1)[0]
+        self.assertIn("airplay_surround_session=", cookie)
+
+        # Authenticated action succeeds
+        code, res, _ = self._req("/api/action", method="POST", body={"action": "reconnect"}, cookie=cookie)
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertTrue(any("bt-reconnect.sh" in c[0] for c in self.commands))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,13 @@
+[Unit]
+Description=AirPlay Surround — Shairport Sync (AirPlay 2, PipeWire user service)
+After=pipewire.service pipewire-pulse.service wireplumber.service airplay-surround-audio-apply.service
+Wants=pipewire.service wireplumber.service
+
+[Service]
+Type=simple
+ExecStart=@SHAIRPORT_BIN@ -c @HOME@/.config/shairport-sync/shairport-sync.conf
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,42 @@
+# Machine-specific audio, upmix, and lip-sync settings.
+# Copy to config/audio.local (git-ignored). Managed by scripts/apply-audio.sh and the web UI.
+
+# AirPlay 2 display name shown on Apple TV and iPhone
+AIRPLAY_NAME="Surround Speakers"
+
+# Shairport Sync backend: "pw" (PipeWire native, preferred) or "pa" (PipeWire-Pulse fallback)
+SHAIRPORT_BACKEND="pw"
+
+# Lip-sync offset in milliseconds (-300 to +300, negative = audio sent earlier to compensate for BT delay).
+# Default -200 ms (-0.20 s) is a reasonable starting point for SBC over Bluetooth; tuned in Stage 4.
+LIPSYNC_OFFSET_MS="-200"
+
+# Master volume percentage (0 to 100) applied to quad_sink
+MASTER_VOLUME_PCT="75"
+
+# Stereo -> Quad upmix mode: "psd" (PipeWire built-in channelmix PSD) or "filter-chain" (L-R matrix)
+UPMIX_MODE="psd"
+
+# Rear ambient delay in milliseconds for stereo -> quad upmix (12 to 20 ms recommended)
+UPMIX_REAR_DELAY_MS="15"
+
+# Rear level preset: "quiet" (-6 dB), "medium" (0 dB), or "loud" (+4 dB)
+REAR_PRESET="medium"
+
+# Per-speaker delay alignment in milliseconds (0 to 150, aligns faster speakers to the slowest)
+DELAY_FL_MS="0"
+DELAY_FR_MS="0"
+DELAY_RL_MS="0"
+DELAY_RR_MS="0"
+
+# Per-speaker level trim in dB (-12.0 to +6.0)
+TRIM_FL_DB="0.0"
+TRIM_FR_DB="0.0"
+TRIM_RL_DB="0.0"
+TRIM_RR_DB="0.0"
+
+# Optional PipeWire quantum/buffer tuning for Bluetooth stability (leave default unless dropouts occur)
+PW_CLOCK_QUANTUM="1024"
+PW_CLOCK_MIN_QUANTUM="512"
+PW_CLOCK_MAX_QUANTUM="2048"
+BT_HEADROOM_SAMPLES="2048"

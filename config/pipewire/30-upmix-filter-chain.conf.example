@@ -1,0 +1,84 @@
+# Fallback stereo -> quad filter-chain upmixer.
+# Used only when UPMIX_MODE="filter-chain" in config/audio.local
+# (if PipeWire built-in channelmix.upmix-method = psd is unavailable or undesired).
+#
+# Matrix:
+#   FL = L
+#   FR = R
+#   RL = +(L - R) * 0.5, delayed 15 ms
+#   RR = -(L - R) * 0.5, delayed 15 ms
+
+context.modules = [
+  {
+    name = libpipewire-module-filter-chain
+    args = {
+      node.description = "Surround (Filter-Chain Upmix)"
+      media.name       = "Surround Upmix"
+      filter.graph = {
+        nodes = [
+          {
+            type  = builtin
+            name  = copy_fl
+            label = copy
+          }
+          {
+            type  = builtin
+            name  = copy_fr
+            label = copy
+          }
+          {
+            type    = builtin
+            name    = diff_rl
+            label   = mixer
+            control = { "Gain 1" = 0.5 "Gain 2" = -0.5 }
+          }
+          {
+            type    = builtin
+            name    = diff_rr
+            label   = mixer
+            control = { "Gain 1" = -0.5 "Gain 2" = 0.5 }
+          }
+          {
+            type    = builtin
+            name    = delay_rl
+            label   = delay
+            config  = { "max-delay" = 0.20 }
+            control = { "Delay (s)" = 0.015 }
+          }
+          {
+            type    = builtin
+            name    = delay_rr
+            label   = delay
+            config  = { "max-delay" = 0.20 }
+            control = { "Delay (s)" = 0.015 }
+          }
+        ]
+        links = [
+          { output = "copy_fl:Out" input = "diff_rl:In 1" }
+          { output = "copy_fr:Out" input = "diff_rl:In 2" }
+          { output = "copy_fl:Out" input = "diff_rr:In 1" }
+          { output = "copy_fr:Out" input = "diff_rr:In 2" }
+          { output = "diff_rl:Out" input = "delay_rl:In" }
+          { output = "diff_rr:Out" input = "delay_rr:In" }
+        ]
+        inputs  = [ "copy_fl:In" "copy_fr:In" ]
+        outputs = [ "copy_fl:Out" "copy_fr:Out" "delay_rl:Out" "delay_rr:Out" ]
+      }
+      capture.props = {
+        node.name      = "quad_upmix_in"
+        media.class    = "Audio/Sink"
+        audio.channels = 2
+        audio.position = [ FL FR ]
+      }
+      playback.props = {
+        node.name          = "quad_upmix_out"
+        target.object      = "quad_sink"
+        node.passive       = true
+        node.dont-fallback = true
+        stream.dont-remix  = true
+        audio.channels     = 4
+        audio.position     = [ FL FR RL RR ]
+      }
+    }
+  }
+]

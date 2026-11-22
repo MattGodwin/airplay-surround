@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0e14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Surround" />
+  <title>AirPlay Surround</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div>
+        <h1 id="airplay-title">Surround Speakers</h1>
+        <p class="subtitle" id="host-meta">Connecting...</p>
+      </div>
+      <div class="pill" id="airplay-pill">
+        <span class="dot"></span>
+        <span id="airplay-state">Idle</span>
+      </div>
+    </header>
+
+    <!-- PIN Gate -->
+    <section id="pin-gate" class="card hidden">
+      <h2>Unlock Settings</h2>
+      <p class="muted">Enter your PIN to control the surround receiver.</p>
+      <form id="pin-form" class="pin-row">
+        <input id="pin-input" type="password" inputmode="numeric" autocomplete="current-password" placeholder="PIN" required />
+        <button type="submit" class="btn primary">Unlock</button>
+      </form>
+      <p id="pin-error" class="error-text hidden"></p>
+    </section>
+
+    <div id="controls-root">
+      <!-- Speaker Status -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Speakers</h2>
+          <span class="muted" id="speaker-count">0 / 4 connected</span>
+        </div>
+        <div class="speaker-grid" id="speaker-grid">
+          <!-- Populated dynamically -->
+        </div>
+      </section>
+
+      <!-- Master Volume & Rear Level -->
+      <section class="card">
+        <h2>Audio</h2>
+        <div class="control-block">
+          <div class="label-row">
+            <label for="master-volume">Master Volume</label>
+            <output id="master-volume-val">75%</output>
+          </div>
+          <input id="master-volume" type="range" min="0" max="100" step="1" value="75" />
+        </div>
+
+        <div class="control-block">
+          <div class="label-row">
+            <span>Rear Surround Level</span>
+            <span class="muted" id="rear-preset-hint">Medium (0 dB)</span>
+          </div>
+          <div class="segmented" role="group" aria-label="Rear level presets">
+            <button type="button" class="seg-btn" data-rear="quiet">Quiet</button>
+            <button type="button" class="seg-btn active" data-rear="medium">Medium</button>
+            <button type="button" class="seg-btn" data-rear="loud">Loud</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Lip-sync -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Lip-Sync Offset</h2>
+          <output class="mono" id="lipsync-val">-200 ms</output>
+        </div>
+        <p class="muted small">Negative sends audio earlier to compensate for Bluetooth delay. Applies on release (brief AirPlay pause).</p>
+        <input id="lipsync" type="range" min="-300" max="300" step="10" value="-200" />
+        <div class="range-ticks">
+          <span>-300 ms</span>
+          <span>0 ms</span>
+          <span>+300 ms</span>
+        </div>
+      </section>
+
+      <!-- Per-Speaker Alignment & Trims -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Speaker Delay &amp; Trim</h2>
+          <button type="button" id="apply-delays-btn" class="btn small">Apply Delays</button>
+        </div>
+        <p class="muted small">Level trims apply live. Delays save and reload PipeWire loopbacks when you tap Apply Delays.</p>
+        <div id="speaker-tuning" class="tuning-list">
+          <!-- Populated dynamically -->
+        </div>
+      </section>
+
+      <!-- Actions -->
+      <section class="card">
+        <h2>Actions</h2>
+        <div class="action-row">
+          <button type="button" class="btn" data-action="reconnect">Reconnect Speakers</button>
+          <button type="button" class="btn" data-action="restart_audio">Restart Audio</button>
+          <button type="button" class="btn danger" data-action="reboot">Reboot Pi</button>
+        </div>
+      </section>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
