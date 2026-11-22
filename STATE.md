@@ -1,29 +1,35 @@
 # STATE — AirPlay 2 Quad Bluetooth Surround Receiver (Raspberry Pi 5)
 
 ## Current Stage
-**Stage 0 Complete (`stage-0` tagged) — Advancing autonomous parts of Stages 1, 2, 3, 5, 6 before first physical pairing session**
+**Ready for Physical Session 1 (Speaker Pairing & Sound Checks)**
+All software subsystems (Stages 0, 1-prep, 2, 3, 5, 6-prep) are installed, running, and passing `selftest.sh` (`19 passed, 0 failed, 4 unpaired-speaker warnings`).
 
 ## Hardware & System (Verified on `enmatt@matt.local` / `192.168.0.135`)
 - **OS:** Debian GNU/Linux 13 (trixie) — 64-bit Lite
 - **Kernel:** `6.18.50+rpt-rpi-2712` (aarch64)
 - **RAM:** 7.9 GiB total (7.6 GiB available)
-- **Power / Thermal:** `throttled=0x0` (healthy), `40.0 °C` idle
-- **Bluetooth Controller:** Cypress Semiconductor (`hci0`, Bluetooth 5.0, BD `2C:CF:67:74:90:76`)
-- **PipeWire / WirePlumber:** PipeWire `1.4.2-1+rpt5`, WirePlumber `0.5.8-2` (uses `.conf` format)
-- **Network note:** Currently on Wi-Fi (`wlan0`, `192.168.0.135`); `eth0` has `<NO-CARRIER>`. Wi-Fi will stay enabled until Ethernet is plugged in (script enforces safety check automatically).
+- **Power / Thermal:** `throttled=0x0`, `40.0 °C` idle
+- **Network:** 5 GHz Wi-Fi (`5540 MHz`, `-42 dBm`, `433 Mbit/s`) — cleanly separated from 2.4 GHz Bluetooth
+- **Bluetooth:** Cypress Semiconductor (`hci0`, BT 5.0, `2C:CF:67:74:90:76`), WirePlumber `0.5.8` configured for A2DP source-only plain SBC (no SBC-XQ, no HFP/HSP)
+- **PipeWire:** `1.4.2` — `quad_eq_in` (6-stage KALLSUP Cinema biquad EQ, 105 Hz HPF, -3.5 dB preamp) → `quad_sink` (`FL FR RL RR`) + PSD stereo→quad upmix (`15 ms` rear delay)
+- **AirPlay 2:** `nqptp` (system service) + `shairport-sync 5.6.3` (`AirPlay2` + native `pipewire` backend, user service), advertised via mDNS as **`Surround Speakers`** on `matt.local:7000` (same LAN as `Living Room` Apple TV HD at `192.168.0.48`)
+- **Phone PWA:** Live at `http://matt.local:8080` (`http://192.168.0.135:8080`)
+- **Reliability:** Unattended APT upgrades disabled, journald capped at 100 MB, all boot services enabled
 
-## User Startup Choices
-- **Pi SSH:** `enmatt@matt.local` (`192.168.0.135`)
-- **AirPlay Name:** `Surround Speakers` (default)
-- **USB Microphone:** Not for now (using PipeWire delay estimates + guided click track + Apple TV lip-sync session; `scripts/calibrate-mic.py` kept ready if added later)
-- **GitHub:** Private repo `MattGodwin/airplay-surround` with Pi SSH deploy key (`enmatt@matt-deploy`, write-enabled)
+## Waiting on User (Single Grouped Physical Session)
+1. Pair & label the **4 × IKEA KALLSUP** speakers (`FL`, `FR`, `RL`, `RR`) — either directly in the phone PWA (`http://matt.local:8080` → **Pair** tab) or one-by-one with me over SSH.
+2. Quick verification once paired:
+   - 4-channel `speaker-test` & 2-min BT stress test ("Any crackles or dropouts?")
+   - AirPlay music check from iPhone ("All 4 playing?")
+   - Stage 4 alignment clicks & Apple TV lip-sync check (`Living Room` → `Surround Speakers`)
+   - Stage 6 reboot approval & 30-min soak test
 
 ## Stage Checklist
-- [x] **Stage 0:** Base system diagnostics, updates, passwordless sudo, PipeWire 1.4 + WirePlumber 0.5.8 + BlueZ, UFW firewall, private GitHub repo + deploy key (`stage-0`)
-- [ ] **Stage 1:** BlueZ + WirePlumber SBC config + reconnect timer (in progress); **waiting on user** for Ethernet cable (optional Wi-Fi disable), pairing/labelling 4 × KALLSUP (FL/FR/RL/RR), and 2-min stress test
-- [ ] **Stage 2:** `quad_sink`, 6-stage KALLSUP biquad EQ, PSD upmix (installing now); channel verification once speakers paired
-- [ ] **Stage 3:** Build & enable NQPTP + Shairport Sync AirPlay 2 (`--with-pw`) + verify mDNS (installing now); iPhone AirPlay check once speakers paired
-- [ ] **Stage 4:** Per-speaker alignment (clicks) + Apple TV lip-sync session
-- [ ] **Stage 5:** Surround Studio PWA live on `http://matt.local:8080` (installing now)
-- [ ] **Stage 6:** Reliability hardening (installing now), reboot survival test (after approval), 30-min soak test
-- [ ] **Stage 7:** Final `README.md` update with KALLSUP idle findings & measured offsets, clean handover
+- [x] **Stage 0:** Base system, PipeWire, UFW, deploy key (`stage-0`)
+- [ ] **Stage 1:** BlueZ/WirePlumber/timer live; **waiting on user** to pair 4 × KALLSUP & run 2-min stress test
+- [ ] **Stage 2:** `quad_sink`, 6-band KALLSUP EQ, PSD upmix live; **waiting on user** for 4-channel sound check once paired
+- [ ] **Stage 3:** NQPTP + Shairport Sync 5.6.3 AirPlay 2 (`pipewire`) live & mDNS verified; **waiting on user** for iPhone AirPlay check once paired
+- [ ] **Stage 4:** Per-speaker click alignment & Apple TV lip-sync tuning
+- [x] **Stage 5:** Matte Surround PWA live on `http://matt.local:8080` (verified `GET /api/health` + `GET /api/status`)
+- [ ] **Stage 6:** Reliability hardening applied; **waiting on user** for reboot approval & 30-min soak test
+- [ ] **Stage 7:** Final `README.md` update with KALLSUP idle behaviour + measured offsets, final handover

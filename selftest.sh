@@ -168,7 +168,8 @@ else
 fi
 
 if command -v avahi-browse >/dev/null 2>&1; then
-  if avahi-browse -rt _raop._tcp 2>/dev/null | grep -qi "${AIRPLAY_NAME:-Surround Speakers}"; then
+  AVAHI_OUT="$(avahi-browse -rt _raop._tcp 2>/dev/null || true)"
+  if printf '%s\n' "$AVAHI_OUT" | grep -qi "${AIRPLAY_NAME:-Surround Speakers}"; then
     pass "AirPlay service \"${AIRPLAY_NAME:-Surround Speakers}\" advertised via mDNS"
   else
     fail "AirPlay service \"${AIRPLAY_NAME:-Surround Speakers}\" NOT seen in avahi-browse -rt _raop._tcp"
