@@ -28,7 +28,7 @@ Apple TV / iPhone ──AirPlay 2 (stereo)──► shairport-sync (user service
 
 ---
 
-## Phone Settings Page
+## Phone Settings Page (Surround Studio PWA)
 
 Open on any phone/tablet on your LAN:
 
@@ -37,7 +37,11 @@ http://<pi-hostname>.local:8080
 ```
 
 - **Install to Home Screen (iOS):** Open in Safari → Share → *Add to Home Screen*.
-- **Controls:** Live speaker connection status, one-tap **Beep** speaker identification, built-in **Pair / Replace / Forget** Bluetooth wizard, AirPlay playing indicator, master volume, rear level presets (`Quiet` / `Medium` / `Loud`), lip-sync offset (`-300 ms` to `+300 ms` in `10 ms` steps), per-speaker delay & trim, plus **Reconnect Speakers**, **Restart Audio**, and **Reboot Pi**.
+- **4-Tab Interface:**
+  - **Room:** Live interactive SVG cinema floorplan (projector screen, sofa sweet spot, 4 KALLSUP cubes with animated dispersion cones & front/rear balance halo, tap-to-inspect/beep), Master Volume + Mute, Rear Surround Level presets + fine slider, and Room Geometry delay estimator.
+  - **EQ:** Live SVG Bode frequency-response visualizer (with IKEA KALLSUP natural acoustic reference curve), 6 curated KALLSUP DSP presets (`KALLSUP Cinema`, `Clear Dialogue`, `Warm Music`, `Late Night`, `Subwoofer Ready`, `Flat`), protective High-Pass Filter (`60–180 Hz`), Preamp Auto-Headroom, and 5 parametric faders (`160 Hz`, `350 Hz`, `1 kHz`, `3.2 kHz`, `8 kHz`) running natively inside PipeWire's biquad `filter-chain`.
+  - **Sync:** Lip-sync offset (`-300 ms` to `+300 ms` in `10 ms` steps + nudge buttons + visual timeline), Upmix engine (`PipeWire PSD` vs `L−R Matrix`), rear ambient delay, 4-speaker delay/trim matrix, Bluetooth buffer stability profiles, and AirPlay rename.
+  - **Pair:** Guided KALLSUP Bluetooth scanner, one-tap pairing + chime, Beep All 4 sweep, Forget/Replace, Reconnect, Restart Audio, and Reboot Pi.
 - **Optional PIN:**
   ```bash
   python3 ~/airplay-surround/web/server.py --set-pin

@@ -1,7 +1,7 @@
 """Hardware/PipeWire/BlueZ/config backend for the airplay-surround phone settings UI.
 
-Separated from HTTP handling in server.py so all config parsing, validation, and live
-command execution can be tested cleanly without a Raspberry Pi.
+Separated from HTTP handling in server.py so all config parsing, validation, EQ presets,
+Bluetooth pairing helpers, and live command execution can be tested cleanly without a Pi.
 """
 
 from __future__ import annotations
@@ -19,7 +19,106 @@ import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 CHANNELS = ("FL", "FR", "RL", "RR")
-REAR_PRESETS = ("quiet", "medium", "loud")
+REAR_PRESETS = ("quiet", "medium", "loud", "custom")
+REAR_PRESET_DB = {"quiet": -6.0, "medium": 0.0, "loud": 4.0}
+UPMIX_MODES = ("psd", "filter-chain")
+
+# Curated EQ profiles grounded in IKEA KALLSUP acoustics:
+#   - 1.8" (45 mm) 3W full-range mono driver in a 70 mm sealed plastic cube
+#   - Steep bass roll-off below ~140 Hz (no sub-bass / no passive radiator)
+#   - Bright, forward, occasionally harsh high-mids (~2.5-4 kHz) per RTINGS measurements
+#   - Protective 2nd-order Butterworth high-pass prevents LFE excursion distortion
+EQ_BAND_DEFS = [
+    {"key": "160", "freq": 160, "q": 1.1, "type": "peaking", "label": "Upper Bass", "short": "160 Hz"},
+    {"key": "350", "freq": 350, "q": 1.1, "type": "peaking", "label": "Warmth", "short": "350 Hz"},
+    {"key": "1000", "freq": 1000, "q": 1.2, "type": "peaking", "label": "Midrange", "short": "1 kHz"},
+    {"key": "3200", "freq": 3200, "q": 1.3, "type": "peaking", "label": "Presence", "short": "3.2 kHz"},
+    {"key": "8000", "freq": 8000, "q": 0.707, "type": "highshelf", "label": "Air", "short": "8 kHz"},
+]
+
+EQ_PRESETS: Dict[str, Dict[str, Any]] = {
+    "kallsup_cinema": {
+        "name": "KALLSUP Cinema",
+        "tag": "Recommended",
+        "description": "105 Hz protective high-pass stops 1.8\" cone overload on movie LFE, adds 160 Hz warmth, and tames the cube's harsh 3.2 kHz high-mid peak.",
+        "hpf_enabled": True,
+        "hpf_hz": 105,
+        "preamp_db": -3.5,
+        "bands": {"160": 4.0, "350": 1.5, "1000": -1.0, "3200": -3.0, "8000": 1.0},
+    },
+    "kallsup_dialogue": {
+        "name": "Clear Dialogue",
+        "tag": "TV & Speech",
+        "description": "Tighter 120 Hz HPF with a focused 1 kHz vocal lift and reduced sibilance for crisp film speech and podcasts.",
+        "hpf_enabled": True,
+        "hpf_hz": 120,
+        "preamp_db": -2.0,
+        "bands": {"160": 1.5, "350": -1.0, "1000": 2.0, "3200": -1.0, "8000": -1.5},
+    },
+    "kallsup_music": {
+        "name": "Warm Music",
+        "tag": "AirPlay Music",
+        "description": "Maximizes upper-bass body around 160-350 Hz with +2 dB off-axis treble air for fuller iPhone music playback.",
+        "hpf_enabled": True,
+        "hpf_hz": 90,
+        "preamp_db": -4.0,
+        "bands": {"160": 4.5, "350": 2.0, "1000": -0.5, "3200": -2.5, "8000": 2.0},
+    },
+    "kallsup_night": {
+        "name": "Late Night",
+        "tag": "Low Volume",
+        "description": "Gentle 135 Hz bass roll-off and smooth upper-mids for non-fatiguing, neighbor-friendly evening viewing.",
+        "hpf_enabled": True,
+        "hpf_hz": 135,
+        "preamp_db": -1.5,
+        "bands": {"160": -2.0, "350": 0.5, "1000": 1.5, "3200": -3.5, "8000": -2.5},
+    },
+    "kallsup_sub_ready": {
+        "name": "Subwoofer Ready",
+        "tag": "140 Hz HPF",
+        "description": "High-passes KALLSUP cubes at 140 Hz so they act as effortless surround satellites paired with a wired subwoofer.",
+        "hpf_enabled": True,
+        "hpf_hz": 140,
+        "preamp_db": -1.5,
+        "bands": {"160": 1.0, "350": 0.5, "1000": -0.5, "3200": -3.0, "8000": 1.0},
+    },
+    "flat": {
+        "name": "Flat (Neutral)",
+        "tag": "Reference",
+        "description": "No tonal shaping or high-pass filter — raw signal straight to the KALLSUP drivers.",
+        "hpf_enabled": False,
+        "hpf_hz": 100,
+        "preamp_db": 0.0,
+        "bands": {"160": 0.0, "350": 0.0, "1000": 0.0, "3200": 0.0, "8000": 0.0},
+    },
+}
+
+STABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
+    "low_latency": {
+        "name": "Low Latency",
+        "description": "512-sample quantum / 1024 headroom — snappy response on clean 2.4 GHz spectrum.",
+        "quantum": 512,
+        "min_quantum": 256,
+        "max_quantum": 1024,
+        "headroom": 1024,
+    },
+    "balanced": {
+        "name": "Balanced",
+        "description": "1024-sample quantum / 2048 headroom — recommended default for 4 simultaneous SBC streams.",
+        "quantum": 1024,
+        "min_quantum": 512,
+        "max_quantum": 2048,
+        "headroom": 2048,
+    },
+    "high_stability": {
+        "name": "High Stability",
+        "description": "2048-sample quantum / 4096 headroom — maximum anti-dropout buffering for congested Wi-Fi rooms.",
+        "quantum": 2048,
+        "min_quantum": 1024,
+        "max_quantum": 4096,
+        "headroom": 4096,
+    },
+}
 
 KV_LINE_RE = re.compile(r'^\s*([A-Z0-9_]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s#]*))')
 MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
@@ -72,7 +171,6 @@ def update_shell_kv(path: pathlib.Path, updates: Dict[str, str], template: Optio
 def is_lan_ip(addr: str) -> bool:
     """Return True if IP address is loopback, private (RFC1918 / ULA), or link-local."""
     try:
-        # Strip IPv6 zone id if present (e.g. fe80::1%eth0)
         clean = addr.split("%", 1)[0]
         ip = ipaddress.ip_address(clean)
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
@@ -109,7 +207,7 @@ def verify_pin(pin: str, stored_hash: str) -> bool:
 CommandRunner = Callable[[List[str]], Tuple[int, str, str]]
 
 
-def default_command_runner(cmd: List[str], timeout: int = 15) -> Tuple[int, str, str]:
+def default_command_runner(cmd: List[str], timeout: int = 20) -> Tuple[int, str, str]:
     env = os.environ.copy()
     if hasattr(os, "getuid"):
         uid = os.getuid()
@@ -162,13 +260,38 @@ class SurroundBackend:
 
     def get_audio_settings(self) -> Dict[str, Any]:
         cfg = self._read_config("audio")
+        rear_preset = cfg.get("REAR_PRESET", "medium")
+        rear_gain_db = round(
+            float(cfg.get("REAR_GAIN_DB", str(REAR_PRESET_DB.get(rear_preset, 0.0)))),
+            1,
+        )
         return {
             "airplay_name": cfg.get("AIRPLAY_NAME", "Surround Speakers"),
+            "shairport_backend": cfg.get("SHAIRPORT_BACKEND", "pw"),
             "master_volume": int(float(cfg.get("MASTER_VOLUME_PCT", "75"))),
-            "rear_preset": cfg.get("REAR_PRESET", "medium"),
+            "master_muted": cfg.get("MASTER_MUTED", "0") == "1",
+            "rear_preset": rear_preset,
+            "rear_gain_db": rear_gain_db,
             "lipsync_offset_ms": int(float(cfg.get("LIPSYNC_OFFSET_MS", "-200"))),
             "upmix_mode": cfg.get("UPMIX_MODE", "psd"),
             "upmix_rear_delay_ms": int(float(cfg.get("UPMIX_REAR_DELAY_MS", "15"))),
+            "stability_profile": cfg.get("STABILITY_PROFILE", "balanced"),
+            "eq": {
+                "enabled": cfg.get("EQ_ENABLED", "1") == "1",
+                "preset": cfg.get("EQ_PRESET", "kallsup_cinema"),
+                "hpf_enabled": cfg.get("EQ_HPF_ENABLED", "1") == "1",
+                "hpf_hz": int(float(cfg.get("EQ_HPF_HZ", "105"))),
+                "preamp_db": round(float(cfg.get("EQ_PREAMP_DB", "-3.5")), 1),
+                "bands": {
+                    b["key"]: round(float(cfg.get(f"EQ_BAND_{b['key']}_DB", "0.0")), 1)
+                    for b in EQ_BAND_DEFS
+                },
+            },
+            "room": {
+                "width_m": round(float(cfg.get("ROOM_WIDTH_M", "3.6")), 1),
+                "length_m": round(float(cfg.get("ROOM_LENGTH_M", "4.2")), 1),
+                "seat_depth_pct": int(float(cfg.get("SEAT_DEPTH_PCT", "58"))),
+            },
             "speakers": {
                 ch: {
                     "delay_ms": int(float(cfg.get(f"DELAY_{ch}_MS", "0"))),
@@ -235,6 +358,9 @@ class SurroundBackend:
             "airplay": self.get_airplay_playing(),
             "speakers": self.get_speaker_status(),
             "settings": settings,
+            "eq_bands": EQ_BAND_DEFS,
+            "eq_presets": EQ_PRESETS,
+            "stability_profiles": STABILITY_PROFILES,
         }
 
     def update_settings(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -244,6 +370,13 @@ class SurroundBackend:
         need_pw_restart = False
         need_sp_restart = False
 
+        if "airplay_name" in payload:
+            name = str(payload["airplay_name"]).strip()
+            if not (1 <= len(name) <= 48):
+                raise ValueError("airplay_name must be 1 to 48 characters")
+            updates["AIRPLAY_NAME"] = name
+            need_sp_restart = True
+
         if "master_volume" in payload:
             vol = int(round(float(payload["master_volume"])))
             if not (0 <= vol <= 100):
@@ -251,11 +384,27 @@ class SurroundBackend:
             updates["MASTER_VOLUME_PCT"] = str(vol)
             need_live_apply = True
 
+        if "master_muted" in payload:
+            updates["MASTER_MUTED"] = "1" if bool(payload["master_muted"]) else "0"
+            need_live_apply = True
+
         if "rear_preset" in payload:
             preset = str(payload["rear_preset"]).strip().lower()
             if preset not in REAR_PRESETS:
                 raise ValueError(f"rear_preset must be one of {REAR_PRESETS}")
             updates["REAR_PRESET"] = preset
+            if preset in REAR_PRESET_DB:
+                updates["REAR_GAIN_DB"] = f"{REAR_PRESET_DB[preset]:.1f}"
+            need_live_apply = True
+
+        if "rear_gain_db" in payload:
+            rdb = round(float(payload["rear_gain_db"]), 1)
+            if not (-12.0 <= rdb <= 6.0):
+                raise ValueError("rear_gain_db must be between -12.0 and +6.0")
+            updates["REAR_GAIN_DB"] = f"{rdb:.1f}"
+            if "rear_preset" not in payload:
+                matched = next((k for k, v in REAR_PRESET_DB.items() if abs(v - rdb) < 0.05), "custom")
+                updates["REAR_PRESET"] = matched
             need_live_apply = True
 
         if "lipsync_offset_ms" in payload:
@@ -264,6 +413,99 @@ class SurroundBackend:
                 raise ValueError("lipsync_offset_ms must be between -300 and +300")
             updates["LIPSYNC_OFFSET_MS"] = str(offset)
             need_sp_restart = True
+
+        if "upmix_mode" in payload:
+            mode = str(payload["upmix_mode"]).strip().lower()
+            if mode not in UPMIX_MODES:
+                raise ValueError(f"upmix_mode must be one of {UPMIX_MODES}")
+            updates["UPMIX_MODE"] = mode
+            need_pw_restart = True
+            need_sp_restart = True
+
+        if "upmix_rear_delay_ms" in payload:
+            rdel = int(round(float(payload["upmix_rear_delay_ms"])))
+            if not (0 <= rdel <= 40):
+                raise ValueError("upmix_rear_delay_ms must be between 0 and 40")
+            updates["UPMIX_REAR_DELAY_MS"] = str(rdel)
+            need_pw_restart = True
+
+        if "stability_profile" in payload:
+            prof = str(payload["stability_profile"]).strip().lower()
+            if prof not in STABILITY_PROFILES:
+                raise ValueError(f"stability_profile must be one of {tuple(STABILITY_PROFILES)}")
+            spec = STABILITY_PROFILES[prof]
+            updates["STABILITY_PROFILE"] = prof
+            updates["PW_CLOCK_QUANTUM"] = str(spec["quantum"])
+            updates["PW_CLOCK_MIN_QUANTUM"] = str(spec["min_quantum"])
+            updates["PW_CLOCK_MAX_QUANTUM"] = str(spec["max_quantum"])
+            updates["BT_HEADROOM_SAMPLES"] = str(spec["headroom"])
+            need_pw_restart = True
+
+        if "eq" in payload and isinstance(payload["eq"], dict):
+            eq_in = payload["eq"]
+            if "preset" in eq_in and str(eq_in["preset"]).strip().lower() in EQ_PRESETS and "bands" not in eq_in:
+                p_key = str(eq_in["preset"]).strip().lower()
+                p = EQ_PRESETS[p_key]
+                updates["EQ_PRESET"] = p_key
+                updates["EQ_ENABLED"] = "0" if p_key == "flat" and eq_in.get("enabled") is False else (
+                    "1" if eq_in.get("enabled", True) else "0"
+                )
+                updates["EQ_HPF_ENABLED"] = "1" if p["hpf_enabled"] else "0"
+                updates["EQ_HPF_HZ"] = str(p["hpf_hz"])
+                updates["EQ_PREAMP_DB"] = f"{p['preamp_db']:.1f}"
+                for bk, bv in p["bands"].items():
+                    updates[f"EQ_BAND_{bk}_DB"] = f"{bv:.1f}"
+            else:
+                if "enabled" in eq_in:
+                    updates["EQ_ENABLED"] = "1" if bool(eq_in["enabled"]) else "0"
+                if "preset" in eq_in:
+                    p_key = str(eq_in["preset"]).strip().lower()
+                    if p_key not in EQ_PRESETS and p_key != "custom":
+                        raise ValueError(f"Unknown EQ preset: {p_key}")
+                    updates["EQ_PRESET"] = p_key
+                if "hpf_enabled" in eq_in:
+                    updates["EQ_HPF_ENABLED"] = "1" if bool(eq_in["hpf_enabled"]) else "0"
+                if "hpf_hz" in eq_in:
+                    hz = int(round(float(eq_in["hpf_hz"])))
+                    if not (60 <= hz <= 180):
+                        raise ValueError("eq.hpf_hz must be between 60 and 180")
+                    updates["EQ_HPF_HZ"] = str(hz)
+                if "preamp_db" in eq_in:
+                    pre = round(float(eq_in["preamp_db"]), 1)
+                    if not (-12.0 <= pre <= 0.0):
+                        raise ValueError("eq.preamp_db must be between -12.0 and 0.0")
+                    updates["EQ_PREAMP_DB"] = f"{pre:.1f}"
+                if "bands" in eq_in and isinstance(eq_in["bands"], dict):
+                    valid_keys = {b["key"] for b in EQ_BAND_DEFS}
+                    for bk, raw_g in eq_in["bands"].items():
+                        if str(bk) not in valid_keys:
+                            raise ValueError(f"Unknown EQ band: {bk}")
+                        gain = round(float(raw_g), 1)
+                        if not (-12.0 <= gain <= 12.0):
+                            raise ValueError(f"EQ band {bk} Hz must be between -12.0 and +12.0 dB")
+                        updates[f"EQ_BAND_{bk}_DB"] = f"{gain:.1f}"
+                    if "preset" not in eq_in:
+                        updates["EQ_PRESET"] = "custom"
+            need_pw_restart = True
+            need_sp_restart = True
+
+        if "room" in payload and isinstance(payload["room"], dict):
+            rm = payload["room"]
+            if "width_m" in rm:
+                w = round(float(rm["width_m"]), 1)
+                if not (1.5 <= w <= 12.0):
+                    raise ValueError("room.width_m must be between 1.5 and 12.0")
+                updates["ROOM_WIDTH_M"] = f"{w:.1f}"
+            if "length_m" in rm:
+                ln = round(float(rm["length_m"]), 1)
+                if not (1.5 <= ln <= 15.0):
+                    raise ValueError("room.length_m must be between 1.5 and 15.0")
+                updates["ROOM_LENGTH_M"] = f"{ln:.1f}"
+            if "seat_depth_pct" in rm:
+                sd = int(round(float(rm["seat_depth_pct"])))
+                if not (25 <= sd <= 85):
+                    raise ValueError("room.seat_depth_pct must be between 25 and 85")
+                updates["SEAT_DEPTH_PCT"] = str(sd)
 
         if "speakers" in payload and isinstance(payload["speakers"], dict):
             for ch, spec in payload["speakers"].items():
@@ -323,8 +565,14 @@ class SurroundBackend:
         if action == "restart_audio":
             rc, out, err = self.runner([str(self.repo_dir / "scripts" / "apply-audio.sh"), "--all"])
             return {"ok": rc == 0, "action": action, "output": (out + err).strip()}
+        if action == "test_sweep":
+            # Play identification tone sequentially across all 4 configured channels
+            outputs: List[str] = []
+            for ch in CHANNELS:
+                rc, out, err = self.runner([str(self.repo_dir / "scripts" / "identify-speaker.sh"), ch])
+                outputs.append(f"{ch}: {'ok' if rc == 0 else (err or out).strip()}")
+            return {"ok": True, "action": action, "output": "; ".join(outputs)}
         if action == "reboot":
-            # Schedule reboot in 2 seconds so the HTTP response returns cleanly first
             rc, out, err = self.runner(["sudo", "-n", "shutdown", "-r", "+0", "Reboot requested from AirPlay Surround Web UI"])
             return {"ok": rc == 0, "action": action, "output": (out + err).strip()}
         raise ValueError(f"Unknown action: {action}")
@@ -364,7 +612,6 @@ class SurroundBackend:
                 "assigned_channel": assigned.get(mac),
             })
 
-        # Sort KALLSUP / IKEA devices first, then unassigned, then alphabetical
         devices.sort(key=lambda d: (not d["is_kallsup"], bool(d["assigned_channel"]), d["name"].lower()))
         return {"ok": True, "devices": devices}
 

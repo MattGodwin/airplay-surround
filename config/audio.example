@@ -1,4 +1,4 @@
-# Machine-specific audio, upmix, and lip-sync settings.
+# Machine-specific audio, upmix, EQ, and lip-sync settings.
 # Copy to config/audio.local (git-ignored). Managed by scripts/apply-audio.sh and the web UI.
 
 # AirPlay 2 display name shown on Apple TV and iPhone
@@ -11,17 +11,19 @@ SHAIRPORT_BACKEND="pw"
 # Default -200 ms (-0.20 s) is a reasonable starting point for SBC over Bluetooth; tuned in Stage 4.
 LIPSYNC_OFFSET_MS="-200"
 
-# Master volume percentage (0 to 100) applied to quad_sink
+# Master volume percentage (0 to 100) and mute (0/1) applied to quad_sink
 MASTER_VOLUME_PCT="75"
+MASTER_MUTED="0"
 
 # Stereo -> Quad upmix mode: "psd" (PipeWire built-in channelmix PSD) or "filter-chain" (L-R matrix)
 UPMIX_MODE="psd"
 
-# Rear ambient delay in milliseconds for stereo -> quad upmix (12 to 20 ms recommended)
+# Rear ambient delay in milliseconds for stereo -> quad upmix (0 to 40 ms; 12-20 ms recommended)
 UPMIX_REAR_DELAY_MS="15"
 
-# Rear level preset: "quiet" (-6 dB), "medium" (0 dB), or "loud" (+4 dB)
+# Rear level preset: "quiet" (-6 dB), "medium" (0 dB), "loud" (+4 dB), or "custom"
 REAR_PRESET="medium"
+REAR_GAIN_DB="0.0"
 
 # Per-speaker delay alignment in milliseconds (0 to 150, aligns faster speakers to the slowest)
 DELAY_FL_MS="0"
@@ -35,8 +37,27 @@ TRIM_FR_DB="0.0"
 TRIM_RL_DB="0.0"
 TRIM_RR_DB="0.0"
 
-# Optional PipeWire quantum/buffer tuning for Bluetooth stability (leave default unless dropouts occur)
+# PipeWire 6-stage Biquad Parametric EQ (tuned for IKEA KALLSUP 1.8" 3W mono cube speakers)
+# Presets: kallsup_cinema | kallsup_dialogue | kallsup_music | kallsup_night | kallsup_sub_ready | flat | custom
+EQ_ENABLED="1"
+EQ_PRESET="kallsup_cinema"
+EQ_HPF_ENABLED="1"
+EQ_HPF_HZ="105"
+EQ_PREAMP_DB="-3.5"
+EQ_BAND_160_DB="4.0"
+EQ_BAND_350_DB="1.5"
+EQ_BAND_1000_DB="-1.0"
+EQ_BAND_3200_DB="-3.0"
+EQ_BAND_8000_DB="1.0"
+
+# Bluetooth / PipeWire stability profile: "low_latency" | "balanced" | "high_stability"
+STABILITY_PROFILE="balanced"
 PW_CLOCK_QUANTUM="1024"
 PW_CLOCK_MIN_QUANTUM="512"
 PW_CLOCK_MAX_QUANTUM="2048"
 BT_HEADROOM_SAMPLES="2048"
+
+# Room layout dimensions (metres) used for the PWA room visualizer & distance reference
+ROOM_WIDTH_M="3.6"
+ROOM_LENGTH_M="4.2"
+SEAT_DEPTH_PCT="58"

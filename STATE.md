@@ -17,9 +17,9 @@
 ## Technical Decisions Made
 - **Firewall:** UFW (`15-firewall.sh`) allowing SSH (22/tcp), LAN-only Web UI (8080/tcp), mDNS (5353/udp), NQPTP (319–320/udp), and AirPlay 2 / Shairport Sync ports (3689/tcp, 5000/tcp, 7000/tcp, 6000–6009/udp, 32768–60999/tcp+udp).
 - **Bluetooth policy:** Wi-Fi disabled only after confirming Ethernet default/SSH route (`rfkill` + `dtoverlay=disable-wifi`). WirePlumber auto-detects 0.4 (Lua) vs 0.5+ (`.conf`) and enforces A2DP source-only (`bluez5.roles = [ a2dp_sink ]`), plain `sbc` only (no `sbc_xq`, no HFP/HSP).
-- **Surround routing:** `quad_sink` (`support.null-audio-sink`, `[ FL FR RL RR ]`) + 4 `libpipewire-module-loopback` units capturing one channel (`stream.dont-remix = true`) to `[ MONO ]` with `node.dont-fallback = true` (waits & re-links on speaker reconnect without falling back).
+- **Surround routing & EQ:** `quad_sink` (`support.null-audio-sink`, `[ FL FR RL RR ]`) + 4 `libpipewire-module-loopback` units capturing one channel (`stream.dont-remix = true`) to `[ MONO ]` with `node.dont-fallback = true` (waits & re-links on speaker reconnect without falling back). Preceded by a PipeWire 6-stage biquad `filter-chain` EQ (`quad_eq_in`, auto-duplicated across `FL FR RL RR`) tuned specifically for the IKEA KALLSUP 1.8" 3W cube (default `kallsup_cinema`: 105 Hz protective HPF, +4.0 dB @ 160 Hz, +1.5 dB @ 350 Hz, -1.0 dB @ 1 kHz, -3.0 dB @ 3.2 kHz, +1.0 dB @ 8 kHz, -3.5 dB headroom preamp).
 - **Upmix:** PipeWire built-in `channelmix.upmix = true`, `channelmix.upmix-method = psd`, `channelmix.rear-delay = 15.0` by default, with a ready-to-flip `UPMIX_MODE="filter-chain"` fallback (`±(L-R)*0.5` + 15 ms delay).
-- **Web UI:** Zero-dependency Python 3 stdlib `ThreadingHTTPServer` + dark mobile-first PWA (~12 MB RAM).
+- **Web UI:** Zero-dependency Python 3 stdlib `ThreadingHTTPServer` + 4-tab dark cinema PWA (`Room` SVG floorplan visualizer, `EQ` live Bode curve & 6 KALLSUP presets, `Sync` lip-sync/upmix/stability engine, `Pair` guided Bluetooth wizard).
 
 ## What's Blocked / Waiting on User
 1. Raspberry Pi 5 to be powered on and reachable over Ethernet SSH.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Render PipeWire & Shairport Sync configs from config/*.local and apply live volumes/trims.
+# Render PipeWire (quad_sink, loopbacks, biquad EQ, upmix) & Shairport Sync configs
+# from config/*.local and apply live volumes, mute, and speaker trims.
 #
 # Usage:
 #   ./scripts/apply-audio.sh --render-pipewire [--restart-pipewire]
@@ -43,11 +44,36 @@ AIRPLAY_NAME="${AIRPLAY_NAME:-Surround Speakers}"
 SHAIRPORT_BACKEND="${SHAIRPORT_BACKEND:-pw}"
 LIPSYNC_OFFSET_MS="${LIPSYNC_OFFSET_MS:--200}"
 MASTER_VOLUME_PCT="${MASTER_VOLUME_PCT:-75}"
+MASTER_MUTED="${MASTER_MUTED:-0}"
 REAR_PRESET="${REAR_PRESET:-medium}"
+REAR_GAIN_DB="${REAR_GAIN_DB:-}"
 
-TARGET_SINK="quad_sink"
+EQ_ENABLED="${EQ_ENABLED:-1}"
+EQ_HPF_ENABLED="${EQ_HPF_ENABLED:-1}"
+EQ_HPF_HZ="${EQ_HPF_HZ:-105}"
+EQ_PREAMP_DB="${EQ_PREAMP_DB:--3.5}"
+EQ_BAND_160_DB="${EQ_BAND_160_DB:-4.0}"
+EQ_BAND_350_DB="${EQ_BAND_350_DB:-1.5}"
+EQ_BAND_1000_DB="${EQ_BAND_1000_DB:--1.0}"
+EQ_BAND_3200_DB="${EQ_BAND_3200_DB:--3.0}"
+EQ_BAND_8000_DB="${EQ_BAND_8000_DB:-1.0}"
+
+# Determine input sink for Shairport Sync & default PipeWire sink:
+#   filter-chain upmix -> quad_upmix_in (-> quad_eq_in if EQ on -> quad_sink)
+#   psd upmix + EQ on  -> quad_eq_in -> quad_sink
+#   psd upmix + EQ off -> quad_sink
+EQ_TARGET_DOWNSTREAM="quad_sink"
+UPMIX_TARGET_DOWNSTREAM="quad_sink"
+if [[ "$EQ_ENABLED" == "1" ]]; then
+  UPMIX_TARGET_DOWNSTREAM="quad_eq_in"
+fi
+
 if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
   TARGET_SINK="quad_upmix_in"
+elif [[ "$EQ_ENABLED" == "1" ]]; then
+  TARGET_SINK="quad_eq_in"
+else
+  TARGET_SINK="quad_sink"
 fi
 
 ms_to_sec() {
@@ -144,15 +170,116 @@ EOF
     printf ']\n'
   } > "${pw_dir}/20-airplay-surround-quad.conf"
 
-  # 3. Stereo -> Quad upmix (built-in PSD preferred, filter-chain fallback)
+  # 3. 6-Stage Biquad Parametric EQ (auto-duplicated across FL FR RL RR by PipeWire)
+  if [[ "$EQ_ENABLED" == "1" ]]; then
+    local preamp_lin
+    preamp_lin="$(db_to_linear "$EQ_PREAMP_DB")"
+    local hpf_freq="$EQ_HPF_HZ"
+    if [[ "$EQ_HPF_ENABLED" != "1" ]]; then
+      hpf_freq="15.0"
+    fi
+    cat > "${pw_dir}/25-airplay-surround-eq.conf" <<EOF
+# Managed by airplay-surround (scripts/apply-audio.sh)
+# 6-stage biquad parametric EQ tuned for IKEA KALLSUP (1.8" 3W full-range mono cubes).
+# Omitting filter.graph inputs/outputs instructs PipeWire to clone the linear chain per channel.
+context.modules = [
+  {
+    name = libpipewire-module-filter-chain
+    args = {
+      node.description = "Surround EQ"
+      media.name       = "Surround EQ"
+      audio.channels   = 4
+      audio.position   = [ FL FR RL RR ]
+      filter.graph = {
+        nodes = [
+          {
+            type    = builtin
+            name    = eq_preamp
+            label   = mixer
+            control = { "Gain 1" = ${preamp_lin} }
+          }
+          {
+            type    = builtin
+            name    = eq_hpf
+            label   = bq_highpass
+            control = { "Freq" = ${hpf_freq} "Q" = 0.707 }
+          }
+          {
+            type    = builtin
+            name    = eq_b160
+            label   = bq_peaking
+            control = { "Freq" = 160.0 "Q" = 1.1 "Gain" = ${EQ_BAND_160_DB} }
+          }
+          {
+            type    = builtin
+            name    = eq_b350
+            label   = bq_peaking
+            control = { "Freq" = 350.0 "Q" = 1.1 "Gain" = ${EQ_BAND_350_DB} }
+          }
+          {
+            type    = builtin
+            name    = eq_b1000
+            label   = bq_peaking
+            control = { "Freq" = 1000.0 "Q" = 1.2 "Gain" = ${EQ_BAND_1000_DB} }
+          }
+          {
+            type    = builtin
+            name    = eq_b3200
+            label   = bq_peaking
+            control = { "Freq" = 3200.0 "Q" = 1.3 "Gain" = ${EQ_BAND_3200_DB} }
+          }
+          {
+            type    = builtin
+            name    = eq_b8000
+            label   = bq_highshelf
+            control = { "Freq" = 8000.0 "Q" = 0.707 "Gain" = ${EQ_BAND_8000_DB} }
+          }
+        ]
+        links = [
+          { output = "eq_preamp:Out" input = "eq_hpf:In" }
+          { output = "eq_hpf:Out"    input = "eq_b160:In" }
+          { output = "eq_b160:Out"   input = "eq_b350:In" }
+          { output = "eq_b350:Out"   input = "eq_b1000:In" }
+          { output = "eq_b1000:Out"  input = "eq_b3200:In" }
+          { output = "eq_b3200:Out"  input = "eq_b8000:In" }
+        ]
+      }
+      capture.props = {
+        node.name      = "quad_eq_in"
+        media.class    = Audio/Sink
+        audio.channels = 4
+        audio.position = [ FL FR RL RR ]
+      }
+      playback.props = {
+        node.name          = "quad_eq_out"
+        target.object      = "${EQ_TARGET_DOWNSTREAM}"
+        node.passive       = true
+        node.dont-fallback = true
+        stream.dont-remix  = true
+        audio.channels     = 4
+        audio.position     = [ FL FR RL RR ]
+      }
+    }
+  }
+]
+EOF
+    log_ok "Rendered 6-stage PipeWire biquad EQ (HPF=${hpf_freq}Hz, preamp=${EQ_PREAMP_DB}dB)"
+  else
+    rm -f "${pw_dir}/25-airplay-surround-eq.conf"
+    log_info "PipeWire EQ bypassed (EQ_ENABLED=0)"
+  fi
+
+  # 4. Stereo -> Quad upmix (built-in PSD preferred, filter-chain fallback)
   if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
     rm -f "${cli_dir}/20-airplay-surround-upmix.conf" "${pulse_dir}/20-airplay-surround-upmix.conf"
     local rear_delay_sec
     rear_delay_sec="$(ms_to_sec "$UPMIX_REAR_DELAY_MS")"
-    sed "s|\"Delay (s)\" = 0.015|\"Delay (s)\" = ${rear_delay_sec}|g" \
+    sed \
+      -e "s|\"Delay (s)\" = 0.015|\"Delay (s)\" = ${rear_delay_sec}|g" \
+      -e "s|target.object      = \"quad_sink\"|target.object      = \"${UPMIX_TARGET_DOWNSTREAM}\"|g" \
       "${CONFIG_DIR}/pipewire/30-upmix-filter-chain.conf.example" \
       > "${pw_dir}/30-airplay-surround-upmix-fc.conf"
-    log_ok "Rendered PipeWire filter-chain stereo->quad upmix (delay=${rear_delay_sec}s)"
+    log_ok "Rendered PipeWire filter-chain stereo->quad upmix (delay=${rear_delay_sec}s -> ${UPMIX_TARGET_DOWNSTREAM})"
   else
     rm -f "${pw_dir}/30-airplay-surround-upmix-fc.conf"
     local upmix_conf
@@ -178,7 +305,6 @@ render_shairport() {
   local offset_sec
   offset_sec="$(ms_to_sec "$LIPSYNC_OFFSET_MS")"
 
-  # Auto-fallback to pa if shairport-sync lacks pw backend
   local backend="$SHAIRPORT_BACKEND"
   if [[ "$backend" == "pw" ]] && command -v shairport-sync >/dev/null 2>&1; then
     local ver
@@ -244,26 +370,28 @@ apply_live() {
     return 0
   fi
 
-  # 1. Set default sink
   local sink_id
   if sink_id="$(find_pw_node_id "$TARGET_SINK" 2>/dev/null)"; then
     wpctl set-default "$sink_id" || true
     log_info "Default sink set to ${TARGET_SINK} (id=${sink_id})"
   fi
 
-  # 2. Apply master volume to quad_sink
   local quad_id
   if quad_id="$(find_pw_node_id "quad_sink" 2>/dev/null)"; then
     local master_lin
     master_lin="$(python3 -c "import sys; v=max(0,min(100,float(sys.argv[1]))); print(f'{v/100.0:.3f}')" "$MASTER_VOLUME_PCT")"
     wpctl set-volume "$quad_id" "$master_lin" || true
-    wpctl set-mute "$quad_id" 0 || true
-    log_info "Master volume set to ${MASTER_VOLUME_PCT}% on quad_sink"
+    wpctl set-mute "$quad_id" "${MASTER_MUTED}" || true
+    log_info "Master volume=${MASTER_VOLUME_PCT}% muted=${MASTER_MUTED} on quad_sink"
   fi
 
-  # 3. Apply per-speaker trims (+ rear preset dB on RL/RR) to loopback playback nodes
   local rear_db
-  rear_db="$(rear_preset_db "$REAR_PRESET")"
+  if [[ "$REAR_PRESET" == "custom" && -n "$REAR_GAIN_DB" ]]; then
+    rear_db="$REAR_GAIN_DB"
+  else
+    rear_db="$(rear_preset_db "$REAR_PRESET")"
+  fi
+
   for ch in FL FR RL RR; do
     local ch_lc="${ch,,}"
     local trim_var="TRIM_${ch}_DB"
@@ -291,9 +419,8 @@ fi
 if [[ $DO_RESTART_PW -eq 1 ]]; then
   log_info "Restarting PipeWire & WirePlumber..."
   systemctl --user restart pipewire pipewire-pulse wireplumber
-  # Wait up to 8s for quad_sink to come online
   for _ in $(seq 1 16); do
-    if find_pw_node_id "quad_sink" >/dev/null 2>&1; then
+    if find_pw_node_id "$TARGET_SINK" >/dev/null 2>&1; then
       break
     fi
     sleep 0.5

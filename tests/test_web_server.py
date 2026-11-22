@@ -229,6 +229,61 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         saved = parse_shell_kv(self.tmp / "config" / "speakers.local")
         self.assertEqual(saved["SPEAKER_FL_MAC"], "")
 
+    def test_eq_presets_custom_bands_and_engine_settings(self) -> None:
+        # Status includes curated KALLSUP EQ presets and stability profiles
+        code, status, _ = self._req("/api/status")
+        self.assertEqual(code, 200)
+        self.assertIn("kallsup_cinema", status["eq_presets"])
+        self.assertIn("kallsup_dialogue", status["eq_presets"])
+        self.assertIn("balanced", status["stability_profiles"])
+
+        # Applying an EQ preset persists all band values + HPF + preamp and restarts PipeWire/Shairport
+        code, res, _ = self._req("/api/settings", method="POST", body={"eq": {"preset": "kallsup_music"}})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["settings"]["eq"]["preset"], "kallsup_music")
+        self.assertEqual(res["settings"]["eq"]["hpf_hz"], 90)
+        self.assertEqual(res["settings"]["eq"]["bands"]["160"], 4.5)
+        self.assertIn("--render-pipewire", res["applied_flags"])
+        self.assertIn("--render-shairport", res["applied_flags"])
+
+        # Custom EQ bands switch preset to "custom"
+        code, res, _ = self._req(
+            "/api/settings",
+            method="POST",
+            body={"eq": {"hpf_hz": 115, "preamp_db": -2.5, "bands": {"3200": -4.0, "8000": 1.5}}},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res["settings"]["eq"]["preset"], "custom")
+        self.assertEqual(res["settings"]["eq"]["hpf_hz"], 115)
+        self.assertEqual(res["settings"]["eq"]["bands"]["3200"], -4.0)
+
+        # Out-of-range EQ band rejected
+        code, err, _ = self._req("/api/settings", method="POST", body={"eq": {"bands": {"160": 20.0}}})
+        self.assertEqual(code, 400)
+        self.assertFalse(err["ok"])
+
+        # Mute, custom rear gain, room geometry, stability profile, and test_sweep
+        code, res, _ = self._req(
+            "/api/settings",
+            method="POST",
+            body={
+                "master_muted": True,
+                "rear_gain_db": -3.5,
+                "room": {"width_m": 4.0, "length_m": 5.0, "seat_depth_pct": 62},
+                "stability_profile": "high_stability",
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["settings"]["master_muted"])
+        self.assertEqual(res["settings"]["rear_preset"], "custom")
+        self.assertEqual(res["settings"]["rear_gain_db"], -3.5)
+        self.assertEqual(res["settings"]["room"]["width_m"], 4.0)
+        self.assertEqual(res["settings"]["stability_profile"], "high_stability")
+
+        code, res, _ = self._req("/api/action", method="POST", body={"action": "test_sweep"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
