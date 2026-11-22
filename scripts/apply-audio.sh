@@ -172,8 +172,6 @@ EOF
 
   # 3. 6-Stage Biquad Parametric EQ (auto-duplicated across FL FR RL RR by PipeWire)
   if [[ "$EQ_ENABLED" == "1" ]]; then
-    local preamp_lin
-    preamp_lin="$(db_to_linear "$EQ_PREAMP_DB")"
     local hpf_freq="$EQ_HPF_HZ"
     if [[ "$EQ_HPF_ENABLED" != "1" ]]; then
       hpf_freq="15.0"
@@ -181,7 +179,7 @@ EOF
     cat > "${pw_dir}/25-airplay-surround-eq.conf" <<EOF
 # Managed by airplay-surround (scripts/apply-audio.sh)
 # 6-stage biquad parametric EQ tuned for IKEA KALLSUP (1.8" 3W full-range mono cubes).
-# Omitting filter.graph inputs/outputs instructs PipeWire to clone the linear chain per channel.
+# Every node is 1-in/1-out and inputs/outputs are omitted so PipeWire clones the chain across 4 channels.
 context.modules = [
   {
     name = libpipewire-module-filter-chain
@@ -195,8 +193,8 @@ context.modules = [
           {
             type    = builtin
             name    = eq_preamp
-            label   = mixer
-            control = { "Gain 1" = ${preamp_lin} }
+            label   = bq_highshelf
+            control = { "Freq" = 5.0 "Q" = 0.707 "Gain" = ${EQ_PREAMP_DB} }
           }
           {
             type    = builtin

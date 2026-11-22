@@ -39,18 +39,22 @@ else
   fail "systemd user linger NOT enabled for ${USER}"
 fi
 
-# 3. Network & Wi-Fi off
+# 3. Network & 2.4 GHz radio hygiene
 if is_on_ethernet; then
   pass "Active network route is Ethernet"
+  if command -v rfkill >/dev/null 2>&1; then
+    if rfkill list wifi 2>/dev/null | grep -q 'Soft blocked: yes\|Hard blocked: yes' || [[ -z "$(rfkill list wifi 2>/dev/null)" ]]; then
+      pass "Wi-Fi radio disabled (no 2.4 GHz BT contention)"
+    else
+      warn "Wi-Fi radio is still enabled (recommend disabling once on Ethernet)"
+    fi
+  fi
 else
-  warn "Active network route is not Ethernet"
-fi
-
-if command -v rfkill >/dev/null 2>&1; then
-  if rfkill list wifi 2>/dev/null | grep -q 'Soft blocked: yes\|Hard blocked: yes' || [[ -z "$(rfkill list wifi 2>/dev/null)" ]]; then
-    pass "Wi-Fi radio disabled (no 2.4 GHz BT contention)"
+  WIFI_FREQ="$(iw dev wlan0 link 2>/dev/null | awk '/freq:/ {print int($2); exit}' || true)"
+  if [[ -n "$WIFI_FREQ" && "$WIFI_FREQ" -ge 5000 ]]; then
+    pass "Wi-Fi connected on 5 GHz (${WIFI_FREQ} MHz — avoids 2.4 GHz BT band)"
   else
-    warn "Wi-Fi radio is still enabled (recommend disabling once on Ethernet)"
+    warn "Active network is 2.4 GHz Wi-Fi (${WIFI_FREQ:-unknown} MHz) — switch to 5 GHz Wi-Fi or Ethernet if BT dropouts occur"
   fi
 fi
 
