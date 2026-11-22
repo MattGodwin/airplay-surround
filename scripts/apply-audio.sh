@@ -49,6 +49,7 @@ REAR_PRESET="${REAR_PRESET:-medium}"
 REAR_GAIN_DB="${REAR_GAIN_DB:-}"
 
 EQ_ENABLED="${EQ_ENABLED:-1}"
+EQ_AUTO_BOOM="${EQ_AUTO_BOOM:-1}"
 EQ_HPF_ENABLED="${EQ_HPF_ENABLED:-1}"
 EQ_HPF_HZ="${EQ_HPF_HZ:-105}"
 EQ_PREAMP_DB="${EQ_PREAMP_DB:--3.5}"
@@ -59,6 +60,45 @@ EQ_BAND_3200_DB="${EQ_BAND_3200_DB:--3.0}"
 EQ_BAND_8000_DB="${EQ_BAND_8000_DB:-1.0}"
 FC_MODE="${FC_MODE:-center_sub}"
 FC_CROSSOVER_HZ="${FC_CROSSOVER_HZ:-130}"
+
+# Detect whether the Center Front / Sub (Soundcore Boom 2, FC) is currently connected
+FC_CONNECTED=0
+if [[ -n "${SPEAKER_FC_MAC:-}" ]]; then
+  if bt_device_info "${SPEAKER_FC_MAC}" "${SPEAKER_FC_ADAPTER:-hci1}" 2>/dev/null | grep -q 'Connected: yes'; then
+    FC_CONNECTED=1
+  fi
+fi
+
+# Effective satellite EQ: when EQ_AUTO_BOOM=1 and Boom 2 (FC) is connected, automatically switch
+# the 4x KALLSUP cubes to the high-passed Satellite EQ (clean crossover handover, zero upper-bass mud,
+# +2 dB extra clean headroom). When Boom 2 disconnects, automatically restore full Solo KALLSUP EQ.
+EFF_EQ_PROFILE="solo"
+EFF_HPF_ENABLED="$EQ_HPF_ENABLED"
+EFF_HPF_HZ="$EQ_HPF_HZ"
+EFF_PREAMP_DB="$EQ_PREAMP_DB"
+EFF_B160="$EQ_BAND_160_DB"
+EFF_B350="$EQ_BAND_350_DB"
+EFF_B1000="$EQ_BAND_1000_DB"
+EFF_B3200="$EQ_BAND_3200_DB"
+EFF_B8000="$EQ_BAND_8000_DB"
+
+if [[ "$EQ_ENABLED" == "1" && "$EQ_AUTO_BOOM" == "1" && "$FC_CONNECTED" == "1" ]]; then
+  EFF_EQ_PROFILE="boom"
+  EFF_HPF_ENABLED="1"
+  # Hand off 10 Hz above Boom 2 crossover (default 130 -> 140 Hz) for smooth acoustic sum
+  EFF_HPF_HZ=$(( FC_CROSSOVER_HZ + 10 ))
+  if [[ "$EFF_HPF_HZ" -lt 120 ]]; then EFF_HPF_HZ=120; fi
+  if [[ "$EFF_HPF_HZ" -gt 180 ]]; then EFF_HPF_HZ=180; fi
+  EFF_PREAMP_DB="-1.5"
+  EFF_B160="0.0"
+  EFF_B350="0.5"
+  EFF_B1000="-0.5"
+  EFF_B3200="-3.0"
+  EFF_B8000="1.5"
+fi
+
+mkdir -p "${STATE_RUNTIME_DIR}" 2>/dev/null || true
+printf '%s\n' "$EFF_EQ_PROFILE" > "${STATE_RUNTIME_DIR}/eq_mode.state" 2>/dev/null || true
 
 # Master input sink for AirPlay, demos, and system default:
 #   filter-chain upmix -> quad_upmix_in -> quad_sink
@@ -180,8 +220,8 @@ EOF
 
     # 3a. 6-Stage Biquad Parametric EQ for the 4 KALLSUP satellites (taps quad_sink -> quad_kalls_sink)
     if [[ "$EQ_ENABLED" == "1" ]]; then
-      local hpf_freq="$EQ_HPF_HZ"
-      if [[ "$EQ_HPF_ENABLED" != "1" ]]; then
+      local hpf_freq="$EFF_HPF_HZ"
+      if [[ "$EFF_HPF_ENABLED" != "1" ]]; then
         hpf_freq="15.0"
       fi
       cat <<EOF
@@ -198,7 +238,7 @@ EOF
             type    = builtin
             name    = eq_preamp
             label   = bq_highshelf
-            control = { "Freq" = 5.0 "Q" = 0.707 "Gain" = ${EQ_PREAMP_DB} }
+            control = { "Freq" = 5.0 "Q" = 0.707 "Gain" = ${EFF_PREAMP_DB} }
           }
           {
             type    = builtin
@@ -210,31 +250,31 @@ EOF
             type    = builtin
             name    = eq_b160
             label   = bq_peaking
-            control = { "Freq" = 160.0 "Q" = 1.1 "Gain" = ${EQ_BAND_160_DB} }
+            control = { "Freq" = 160.0 "Q" = 1.1 "Gain" = ${EFF_B160} }
           }
           {
             type    = builtin
             name    = eq_b350
             label   = bq_peaking
-            control = { "Freq" = 350.0 "Q" = 1.1 "Gain" = ${EQ_BAND_350_DB} }
+            control = { "Freq" = 350.0 "Q" = 1.1 "Gain" = ${EFF_B350} }
           }
           {
             type    = builtin
             name    = eq_b1000
             label   = bq_peaking
-            control = { "Freq" = 1000.0 "Q" = 1.2 "Gain" = ${EQ_BAND_1000_DB} }
+            control = { "Freq" = 1000.0 "Q" = 1.2 "Gain" = ${EFF_B1000} }
           }
           {
             type    = builtin
             name    = eq_b3200
             label   = bq_peaking
-            control = { "Freq" = 3200.0 "Q" = 1.3 "Gain" = ${EQ_BAND_3200_DB} }
+            control = { "Freq" = 3200.0 "Q" = 1.3 "Gain" = ${EFF_B3200} }
           }
           {
             type    = builtin
             name    = eq_b8000
             label   = bq_highshelf
-            control = { "Freq" = 8000.0 "Q" = 0.707 "Gain" = ${EQ_BAND_8000_DB} }
+            control = { "Freq" = 8000.0 "Q" = 0.707 "Gain" = ${EFF_B8000} }
           }
         ]
         links = [
@@ -355,16 +395,19 @@ EOF
 )
           ;;
         *)
-          # center_sub (default): full-range center vocals + gentle sub-bass shelf below crossover
+          # center_sub (default, tuned for Soundcore Boom 2): 32 Hz subsonic HPF +
+          # tight +2.5 dB sub-bass shelf + +1.5 dB vocal presence @ 1.5 kHz
           fc_nodes=$(cat <<EOF
           { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = 0.5 "Gain 2" = 0.5 } }
           { type = builtin name = fc_subhp  label = bq_highpass control = { "Freq" = 32.0 "Q" = 0.707 } }
-          { type = builtin name = fc_stage2 label = bq_lowshelf control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 "Gain" = 3.5 } }
+          { type = builtin name = fc_shelf  label = bq_lowshelf control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 "Gain" = 2.5 } }
+          { type = builtin name = fc_stage2 label = bq_peaking  control = { "Freq" = 1500.0 "Q" = 1.1 "Gain" = 1.5 } }
 EOF
 )
           fc_links=$(cat <<'EOF'
           { output = "fc_sum:Out"   input = "fc_subhp:In" }
-          { output = "fc_subhp:Out" input = "fc_stage2:In" }
+          { output = "fc_subhp:Out" input = "fc_shelf:In" }
+          { output = "fc_shelf:Out" input = "fc_stage2:In" }
 EOF
 )
           ;;

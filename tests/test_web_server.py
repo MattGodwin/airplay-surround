@@ -328,6 +328,14 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         saved = parse_shell_kv(self.tmp / "config" / "speakers.local")
         self.assertEqual(saved["SPEAKER_FC_MAC"], "AA:BB:CC:DD:EE:09")
 
+        # Auto Boom 2 EQ toggle persists cleanly
+        code, res, _ = self._req("/api/settings", method="POST", body={"eq": {"auto_boom": False}})
+        self.assertEqual(code, 200)
+        self.assertFalse(res["settings"]["eq"]["auto_boom"])
+        code, res, _ = self._req("/api/settings", method="POST", body={"eq": {"auto_boom": True}})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["settings"]["eq"]["auto_boom"])
+
 
 if __name__ == "__main__":
     unittest.main()

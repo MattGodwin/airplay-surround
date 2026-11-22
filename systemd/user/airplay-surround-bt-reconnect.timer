@@ -3,8 +3,8 @@ Description=AirPlay Surround — Periodic Bluetooth speaker reconnect timer
 
 [Timer]
 OnBootSec=20s
-OnUnitActiveSec=45s
-AccuracySec=5s
+OnUnitActiveSec=15s
+AccuracySec=3s
 Persistent=false
 
 [Install]

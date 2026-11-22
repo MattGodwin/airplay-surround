@@ -86,13 +86,13 @@ EQ_PRESETS: Dict[str, Dict[str, Any]] = {
         "bands": {"160": -2.0, "350": 0.5, "1000": 1.5, "3200": -3.5, "8000": -2.5},
     },
     "kallsup_sub_ready": {
-        "name": "Subwoofer Ready",
-        "tag": "140 Hz HPF",
-        "description": "High-passes KALLSUP cubes at 140 Hz so they act as effortless surround satellites paired with a wired subwoofer.",
+        "name": "Boom 2 Satellite",
+        "tag": "With Boom 2",
+        "description": "Auto-applied when Soundcore Boom 2 is connected: 140 Hz HPF hands off bass cleanly to the Boom 2, removes upper-bass mud, tames 3.2 kHz harshness, and adds +2 dB clean surround headroom.",
         "hpf_enabled": True,
         "hpf_hz": 140,
         "preamp_db": -1.5,
-        "bands": {"160": 1.0, "350": 0.5, "1000": -0.5, "3200": -3.0, "8000": 1.0},
+        "bands": {"160": 0.0, "350": 0.5, "1000": -0.5, "3200": -3.0, "8000": 1.5},
     },
     "flat": {
         "name": "Flat (Neutral)",
@@ -305,6 +305,7 @@ class SurroundBackend:
             "stability_profile": cfg.get("STABILITY_PROFILE", "balanced"),
             "eq": {
                 "enabled": cfg.get("EQ_ENABLED", "1") == "1",
+                "auto_boom": cfg.get("EQ_AUTO_BOOM", "1") == "1",
                 "preset": cfg.get("EQ_PRESET", "kallsup_cinema"),
                 "hpf_enabled": cfg.get("EQ_HPF_ENABLED", "1") == "1",
                 "hpf_hz": int(float(cfg.get("EQ_HPF_HZ", "105"))),
@@ -422,12 +423,34 @@ class SurroundBackend:
 
     def get_status(self) -> Dict[str, Any]:
         settings = self.get_audio_settings()
+        speakers = self.get_speaker_status()
+        fc_connected = bool(speakers.get("FC", {}).get("connected"))
+        auto_boom = bool(settings["eq"].get("auto_boom", True))
+        boom_eq_active = bool(settings["eq"]["enabled"] and auto_boom and fc_connected)
+        settings["eq"]["boom_connected"] = fc_connected
+        settings["eq"]["active_mode"] = "boom" if boom_eq_active else "solo"
+        if boom_eq_active:
+            fc_xover = int(settings.get("fc_crossover_hz", 130))
+            eff_hpf = max(120, min(180, fc_xover + 10))
+            settings["eq"]["effective"] = {
+                "hpf_enabled": True,
+                "hpf_hz": eff_hpf,
+                "preamp_db": -1.5,
+                "bands": dict(EQ_PRESETS["kallsup_sub_ready"]["bands"]),
+            }
+        else:
+            settings["eq"]["effective"] = {
+                "hpf_enabled": settings["eq"]["hpf_enabled"],
+                "hpf_hz": settings["eq"]["hpf_hz"],
+                "preamp_db": settings["eq"]["preamp_db"],
+                "bands": dict(settings["eq"]["bands"]),
+            }
         return {
             "ok": True,
             "hostname": socket.gethostname(),
             "airplay": self.get_airplay_playing(),
             "demo": self.get_demo_status(),
-            "speakers": self.get_speaker_status(),
+            "speakers": speakers,
             "bluetooth_devices": self.list_bluetooth_devices(),
             "settings": settings,
             "eq_bands": EQ_BAND_DEFS,
@@ -529,6 +552,8 @@ class SurroundBackend:
 
         if "eq" in payload and isinstance(payload["eq"], dict):
             eq_in = payload["eq"]
+            if "auto_boom" in eq_in:
+                updates["EQ_AUTO_BOOM"] = "1" if bool(eq_in["auto_boom"]) else "0"
             if "preset" in eq_in and str(eq_in["preset"]).strip().lower() in EQ_PRESETS and "bands" not in eq_in:
                 p_key = str(eq_in["preset"]).strip().lower()
                 p = EQ_PRESETS[p_key]
@@ -753,11 +778,20 @@ class SurroundBackend:
         """Run a bounded non-interactive Bluetooth scan (using hci1 when dual-adapter is present)."""
         dur = max(3, min(20, int(duration_s)))
         with self._lock:
-            # Prefer scanning on hci1 if dual-adapter is active so new speakers (Boom 2 / rears) land on hci1
-            if pathlib.Path("/sys/class/bluetooth/hci1").exists():
-                self.runner(["busctl", "call", "org.bluez", "/org/bluez/hci1", "org.bluez.Adapter1", "StartDiscovery"])
-                time.sleep(dur)
-                self.runner(["busctl", "call", "org.bluez", "/org/bluez/hci1", "org.bluez.Adapter1", "StopDiscovery"])
+            if self._is_default_runner and pathlib.Path("/sys/class/bluetooth/hci1").exists():
+                # Keep a single bluetoothctl D-Bus session open for the full scan duration on hci1
+                # (one-shot `busctl call StartDiscovery` stops immediately when busctl exits).
+                rc_m, out_m, _ = self.runner(["hciconfig", "hci1"])
+                m = re.search(r"BD Address:\s*([0-9A-Fa-f:]{17})", out_m) if rc_m == 0 else None
+                ctrl_mac = m.group(1).upper() if m else ""
+                if ctrl_mac:
+                    cmd_str = (
+                        f"(printf 'select {ctrl_mac}\\nscan on\\n'; sleep {dur}; "
+                        f"printf 'scan off\\nquit\\n') | timeout {dur + 5} bluetoothctl"
+                    )
+                    self.runner(["bash", "-c", cmd_str])
+                else:
+                    self.runner(["bluetoothctl", "--timeout", str(dur), "scan", "on"])
             else:
                 self.runner(["bluetoothctl", "--timeout", str(dur), "scan", "on"])
         return {"ok": True, "devices": self.list_bluetooth_devices()}

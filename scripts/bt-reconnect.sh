@@ -38,7 +38,23 @@ for ch in FL FR RL RR FC; do
   fi
 done
 
-if [[ $RECONNECTED -gt 0 ]]; then
+# Check if Boom 2 (FC) connection state changed so auto-EQ switches seamlessly (no BT drops!)
+EQ_CHANGED=0
+if [[ "${EQ_AUTO_BOOM:-1}" == "1" && -n "${SPEAKER_FC_MAC:-}" ]]; then
+  WANT_EQ="solo"
+  if bt_device_info "${SPEAKER_FC_MAC}" "${SPEAKER_FC_ADAPTER:-hci1}" 2>/dev/null | grep -q 'Connected: yes'; then
+    WANT_EQ="boom"
+  fi
+  CUR_EQ="$(cat "${STATE_RUNTIME_DIR}/eq_mode.state" 2>/dev/null || echo '')"
+  if [[ "$CUR_EQ" != "$WANT_EQ" ]]; then
+    log_info "Boom 2 (FC) state changed (${CUR_EQ:-init} -> ${WANT_EQ}); auto-switching KALLSUP EQ..."
+    EQ_CHANGED=1
+  fi
+fi
+
+if [[ $EQ_CHANGED -eq 1 ]]; then
+  "${REPO_DIR}/scripts/apply-audio.sh" --render-pipewire --restart-pipewire >/dev/null 2>&1 || true
+elif [[ $RECONNECTED -gt 0 ]]; then
   sleep 2
   systemctl --user restart filter-chain.service >/dev/null 2>&1 || true
   sleep 1

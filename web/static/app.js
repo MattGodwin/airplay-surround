@@ -449,8 +449,14 @@
     });
 
     const curPreset = presets[eqDraft.preset];
-    $("eq-preset-name").textContent = curPreset ? curPreset.name : "Custom";
-    $("eq-preset-desc").textContent = curPreset ? curPreset.description : "Custom 5-band curve — tap Apply EQ to load into PipeWire.";
+    const boomAutoActive = Boolean(state.settings?.eq?.active_mode === "boom" && !eqDirty);
+    if ($("eq-auto-boom")) $("eq-auto-boom").checked = Boolean(eqDraft.auto_boom !== false);
+    $("eq-preset-name").textContent = boomAutoActive
+      ? "Auto · With Boom 2"
+      : (curPreset ? curPreset.name : "Custom");
+    $("eq-preset-desc").textContent = boomAutoActive
+      ? `Boom 2 connected: KALLSUP satellites auto-switched to ${state.settings.eq.effective.hpf_hz} Hz HPF Satellite EQ (clean bass handover, zero mud). Automatically restores ${curPreset ? curPreset.name : "Solo EQ"} when Boom 2 disconnects.`
+      : (curPreset ? curPreset.description : "Custom 5-band curve — tap Apply EQ to load into PipeWire.");
 
     const bands = state.eq_bands || [];
     if (!eqBandsInitialized) {
@@ -827,13 +833,15 @@
     $("stability-desc").textContent = profiles[s.stability_profile]?.description || "";
 
     if (!eqDirty) {
+      const eff = s.eq.active_mode === "boom" && s.eq.effective ? s.eq.effective : s.eq;
       eqDraft = {
         enabled: s.eq.enabled,
+        auto_boom: s.eq.auto_boom !== false,
         preset: s.eq.preset,
-        hpf_enabled: s.eq.hpf_enabled,
-        hpf_hz: s.eq.hpf_hz,
-        preamp_db: s.eq.preamp_db,
-        bands: { ...s.eq.bands },
+        hpf_enabled: eff.hpf_enabled,
+        hpf_hz: eff.hpf_hz,
+        preamp_db: eff.preamp_db,
+        bands: { ...eff.bands },
       };
       renderEqControls();
     }
@@ -1001,6 +1009,14 @@
       renderEqGraph();
       saveSettings({ eq: { enabled: eqDraft.enabled } }, eqDraft.enabled ? "EQ on" : "EQ bypassed");
     });
+    if ($("eq-auto-boom")) {
+      $("eq-auto-boom").addEventListener("change", () => {
+        if (!eqDraft) return;
+        eqDraft.auto_boom = $("eq-auto-boom").checked;
+        saveSettings({ eq: { auto_boom: eqDraft.auto_boom } }, eqDraft.auto_boom ? "Auto Boom 2 EQ on" : "Auto Boom 2 EQ off");
+        setTimeout(refresh, 400);
+      });
+    }
     $("eq-show-ghost").addEventListener("change", renderEqGraph);
     $("eq-hpf-enabled").addEventListener("change", () => {
       if (!eqDraft) return;

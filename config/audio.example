@@ -47,6 +47,7 @@ FC_CROSSOVER_HZ="130"
 # PipeWire 6-stage Biquad Parametric EQ (tuned for IKEA KALLSUP 1.8" 3W mono cube speakers)
 # Presets: kallsup_cinema | kallsup_dialogue | kallsup_music | kallsup_night | kallsup_sub_ready | flat | custom
 EQ_ENABLED="1"
+EQ_AUTO_BOOM="1"
 EQ_PRESET="kallsup_cinema"
 EQ_HPF_ENABLED="1"
 EQ_HPF_HZ="105"
