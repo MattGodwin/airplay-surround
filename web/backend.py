@@ -313,26 +313,42 @@ class SurroundBackend:
             },
         }
 
+    def _bt_info(self, mac: str, adapter: str = "hci0") -> Tuple[bool, bool, Optional[int]]:
+        """Query BlueZ paired/connected/battery for a MAC on a specific adapter (hci0/hci1)."""
+        mac_u = mac.strip().upper()
+        # Try D-Bus on the specific adapter first (supports dual-adapter hci0 + hci1 accurately)
+        obj = f"/org/bluez/{adapter}/dev_{mac_u.replace(':', '_')}"
+        brc, bout, _ = self.runner(["busctl", "introspect", "org.bluez", obj, "org.bluez.Device1"])
+        if brc == 0 and ".Connected" in bout:
+            paired = bool(re.search(r"^\.Paired\s+property\s+b\s+true\b", bout, re.M))
+            connected = bool(re.search(r"^\.Connected\s+property\s+b\s+true\b", bout, re.M))
+            return paired, connected, None
+        # Fallback to bluetoothctl info (single-adapter or mocked test runner)
+        rc, out, _ = self.runner(["bluetoothctl", "info", mac_u])
+        if rc == 0:
+            paired = "Paired: yes" in out
+            connected = "Connected: yes" in out
+            bm = re.search(r"Battery Percentage:\s*0x[0-9a-fA-F]+\s*\((\d+)\)", out)
+            battery = int(bm.group(1)) if bm else None
+            return paired, connected, battery
+        return False, False, None
+
     def get_speaker_status(self) -> Dict[str, Dict[str, Any]]:
         sp_cfg = self._read_config("speakers")
         audio_cfg = self.get_audio_settings()["speakers"]
         result: Dict[str, Dict[str, Any]] = {}
         for ch in CHANNELS:
             mac = sp_cfg.get(f"SPEAKER_{ch}_MAC", "").strip()
+            adapter = sp_cfg.get(f"SPEAKER_{ch}_ADAPTER", "hci0").strip() or "hci0"
             connected = False
             paired = False
             battery: Optional[int] = None
             if mac:
-                rc, out, _ = self.runner(["bluetoothctl", "info", mac])
-                if rc == 0:
-                    paired = "Paired: yes" in out
-                    connected = "Connected: yes" in out
-                    bm = re.search(r"Battery Percentage:\s*0x[0-9a-fA-F]+\s*\((\d+)\)", out)
-                    if bm:
-                        battery = int(bm.group(1))
+                paired, connected, battery = self._bt_info(mac, adapter)
             result[ch] = {
                 "channel": ch,
                 "mac": mac,
+                "adapter": adapter,
                 "configured": bool(mac),
                 "paired": paired,
                 "connected": connected,

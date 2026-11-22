@@ -154,10 +154,10 @@ bt_device_info() {
     local props
     if props="$(busctl introspect org.bluez "$obj" org.bluez.Device1 2>/dev/null)"; then
       printf '%s\n' "$props" | awk '
-        /^\.Connected / { print "Connected:", ($3 == "true" ? "yes" : "no") }
-        /^\.Paired /    { print "Paired:", ($3 == "true" ? "yes" : "no") }
-        /^\.Bonded /    { print "Bonded:", ($3 == "true" ? "yes" : "no") }
-        /^\.Trusted /   { print "Trusted:", ($3 == "true" ? "yes" : "no") }
+        /^\.Connected / { print "Connected:", ($4 == "true" ? "yes" : "no") }
+        /^\.Paired /    { print "Paired:", ($4 == "true" ? "yes" : "no") }
+        /^\.Bonded /    { print "Bonded:", ($4 == "true" ? "yes" : "no") }
+        /^\.Trusted /   { print "Trusted:", ($4 == "true" ? "yes" : "no") }
       '
       return 0
     fi
