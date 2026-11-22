@@ -268,9 +268,40 @@ class SurroundRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return
 
+        if path == "/api/bluetooth/connect":
+            try:
+                res = self.server.backend.connect_bluetooth(mac=str(body.get("mac", "")))
+                status = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY
+                self._send_json(res, status)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+
+        if path == "/api/bluetooth/assign":
+            try:
+                res = self.server.backend.assign_speaker(
+                    mac=str(body.get("mac", "")),
+                    channel=str(body.get("channel", "")),
+                )
+                self._send_json(res)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+
+        if path == "/api/bluetooth/forget":
+            try:
+                res = self.server.backend.forget_mac(mac=str(body.get("mac", "")))
+                self._send_json(res)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+
         if path == "/api/bluetooth/identify":
             try:
-                res = self.server.backend.identify_speaker(channel=str(body.get("channel", "")))
+                res = self.server.backend.identify_speaker(
+                    channel=str(body.get("channel", "")),
+                    mac=str(body.get("mac", "")),
+                )
                 status = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY
                 self._send_json(res, status)
             except ValueError as exc:

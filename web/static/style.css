@@ -807,17 +807,47 @@ input[type="range"]::-moz-range-thumb {
 
 .bt-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s3);
-  padding: 10px var(--s3);
-  border-radius: var(--r-ctrl);
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3);
+  border-radius: 10px;
   background: var(--well);
   border: 1px solid var(--border);
 }
 
-.bt-item.kallsup {
-  border-color: rgba(229, 154, 60, 0.45);
+.bt-item.connected {
+  border-color: var(--border-hi);
+}
+
+.bt-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.bt-slot-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.bt-slot-btn {
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid var(--border-hi);
+  background: var(--bg);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: var(--t-xs);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.bt-slot-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #14110c;
 }
 
 .bt-info { min-width: 0; }

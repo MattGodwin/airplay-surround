@@ -369,6 +369,7 @@ class SurroundBackend:
             "hostname": socket.gethostname(),
             "airplay": self.get_airplay_playing(),
             "speakers": self.get_speaker_status(),
+            "bluetooth_devices": self.list_bluetooth_devices(),
             "settings": settings,
             "eq_bands": EQ_BAND_DEFS,
             "eq_presets": EQ_PRESETS,
@@ -589,14 +590,11 @@ class SurroundBackend:
             return {"ok": rc == 0, "action": action, "output": (out + err).strip()}
         raise ValueError(f"Unknown action: {action}")
 
-    def scan_bluetooth(self, duration_s: int = 8) -> Dict[str, Any]:
-        """Run a bounded non-interactive Bluetooth scan and list discovered devices."""
-        dur = max(3, min(20, int(duration_s)))
-        with self._lock:
-            self.runner(["bluetoothctl", "--timeout", str(dur), "scan", "on"])
-            rc, out, err = self.runner(["bluetoothctl", "devices"])
+    def list_bluetooth_devices(self) -> List[Dict[str, Any]]:
+        """List currently known BlueZ devices with live paired/connected state and slot assignment."""
+        rc, out, _ = self.runner(["bluetoothctl", "devices"])
         if rc != 0:
-            raise RuntimeError(err.strip() or "Failed to list Bluetooth devices")
+            return []
 
         sp_cfg = self._read_config("speakers")
         assigned = {
@@ -617,15 +615,93 @@ class SurroundBackend:
             seen.add(mac)
             name = (m.group(2) or "").strip() or mac
             is_kallsup = ("kallsup" in name.lower()) or ("ikea" in name.lower())
+            paired = False
+            connected = False
+            if is_kallsup or mac in assigned:
+                irc, iout, _ = self.runner(["bluetoothctl", "info", mac])
+                if irc == 0:
+                    paired = "Paired: yes" in iout
+                    connected = "Connected: yes" in iout
+            short_id = mac[-5:]
             devices.append({
                 "mac": mac,
+                "short_id": short_id,
                 "name": name,
                 "is_kallsup": is_kallsup,
+                "paired": paired,
+                "connected": connected,
                 "assigned_channel": assigned.get(mac),
             })
 
-        devices.sort(key=lambda d: (not d["is_kallsup"], bool(d["assigned_channel"]), d["name"].lower()))
-        return {"ok": True, "devices": devices}
+        devices.sort(key=lambda d: (not d["is_kallsup"], not d["connected"], not d["paired"], d["mac"]))
+        return devices
+
+    def scan_bluetooth(self, duration_s: int = 8) -> Dict[str, Any]:
+        """Run a bounded non-interactive Bluetooth scan and list discovered devices."""
+        dur = max(3, min(20, int(duration_s)))
+        with self._lock:
+            self.runner(["bluetoothctl", "--timeout", str(dur), "scan", "on"])
+        return {"ok": True, "devices": self.list_bluetooth_devices()}
+
+    def connect_bluetooth(self, mac: str) -> Dict[str, Any]:
+        """Pair, trust, connect, and chime a speaker by MAC (without requiring a channel yet)."""
+        mac_u = mac.strip().upper()
+        if not MAC_RE.match(mac_u):
+            raise ValueError("Invalid Bluetooth MAC address")
+
+        with self._lock:
+            pair_script = str(self.repo_dir / "scripts" / "pair-speaker.sh")
+            rc, out, err = self.runner([pair_script, "--connect-only", mac_u])
+            if rc != 0:
+                return {"ok": False, "error": summarize_error(out, err, f"Connect failed (exit {rc})")}
+
+        return {
+            "ok": True,
+            "mac": mac_u,
+            "devices": self.list_bluetooth_devices(),
+            "speakers": self.get_speaker_status(),
+        }
+
+    def assign_speaker(self, mac: str, channel: str) -> Dict[str, Any]:
+        """Assign (or swap) an already-connected speaker MAC to FL/FR/RL/RR and reload PipeWire."""
+        ch = channel.strip().upper()
+        if ch not in CHANNELS:
+            raise ValueError(f"channel must be one of {CHANNELS}")
+        mac_u = mac.strip().upper()
+        if not MAC_RE.match(mac_u):
+            raise ValueError("Invalid Bluetooth MAC address")
+
+        with self._lock:
+            sp_cfg = self._read_config("speakers")
+            node = f"bluez_output.{mac_u.replace(':', '_')}.1"
+            updates: Dict[str, str] = {}
+            # Swap cleanly if this MAC is already in another channel
+            prev_ch = next((c for c in CHANNELS if sp_cfg.get(f"SPEAKER_{c}_MAC", "").strip().upper() == mac_u), None)
+            existing_target_mac = sp_cfg.get(f"SPEAKER_{ch}_MAC", "").strip().upper()
+            existing_target_node = sp_cfg.get(f"SPEAKER_{ch}_NODE", "").strip()
+            if prev_ch and prev_ch != ch:
+                updates[f"SPEAKER_{prev_ch}_MAC"] = existing_target_mac if existing_target_mac != mac_u else ""
+                updates[f"SPEAKER_{prev_ch}_NODE"] = existing_target_node if existing_target_mac != mac_u else ""
+
+            updates[f"SPEAKER_{ch}_MAC"] = mac_u
+            updates[f"SPEAKER_{ch}_NODE"] = node
+            update_shell_kv(
+                self.config_dir / "speakers.local",
+                updates,
+                template=self.config_dir / "speakers.example",
+            )
+            apply_script = str(self.repo_dir / "scripts" / "apply-audio.sh")
+            arc, aout, aerr = self.runner([apply_script, "--render-pipewire", "--restart-pipewire"])
+
+        return {
+            "ok": True,
+            "channel": ch,
+            "mac": mac_u,
+            "apply_rc": arc,
+            "apply_warning": summarize_error(aout, aerr, "") if arc != 0 else "",
+            "devices": self.list_bluetooth_devices(),
+            "speakers": self.get_speaker_status(),
+        }
 
     def pair_speaker(self, channel: str, mac: str) -> Dict[str, Any]:
         """Pair, trust, connect, identify-beep, save, and re-link a speaker to a quad channel."""
@@ -651,9 +727,36 @@ class SurroundBackend:
             "mac": mac_u,
             "output": (out + err).strip(),
             "apply_rc": arc,
-            "apply_warning": (aerr or aout).strip() if arc != 0 else "",
+            "apply_warning": summarize_error(aout, aerr, "") if arc != 0 else "",
+            "devices": self.list_bluetooth_devices(),
             "speakers": self.get_speaker_status(),
         }
+
+    def forget_mac(self, mac: str) -> Dict[str, Any]:
+        """Disconnect and remove a Bluetooth device by MAC, clearing any assigned slot."""
+        mac_u = mac.strip().upper()
+        if not MAC_RE.match(mac_u):
+            raise ValueError("Invalid Bluetooth MAC address")
+
+        with self._lock:
+            self.runner(["bluetoothctl", "disconnect", mac_u])
+            self.runner(["bluetoothctl", "remove", mac_u])
+            sp_cfg = self._read_config("speakers")
+            updates: Dict[str, str] = {}
+            for ch in CHANNELS:
+                if sp_cfg.get(f"SPEAKER_{ch}_MAC", "").strip().upper() == mac_u:
+                    updates[f"SPEAKER_{ch}_MAC"] = ""
+                    updates[f"SPEAKER_{ch}_NODE"] = ""
+            if updates:
+                update_shell_kv(
+                    self.config_dir / "speakers.local",
+                    updates,
+                    template=self.config_dir / "speakers.example",
+                )
+                apply_script = str(self.repo_dir / "scripts" / "apply-audio.sh")
+                self.runner([apply_script, "--render-pipewire", "--restart-pipewire"])
+
+        return {"ok": True, "removed_mac": mac_u, "devices": self.list_bluetooth_devices(), "speakers": self.get_speaker_status()}
 
     def unpair_speaker(self, channel: str) -> Dict[str, Any]:
         """Remove a speaker from config/speakers.local and BlueZ, then reload PipeWire."""
@@ -681,13 +784,22 @@ class SurroundBackend:
 
         return {"ok": True, "channel": ch, "removed_mac": old_mac, "speakers": self.get_speaker_status()}
 
-    def identify_speaker(self, channel: str) -> Dict[str, Any]:
-        """Play a short identification chime ONLY to the chosen speaker channel."""
+    def identify_speaker(self, channel: str = "", mac: str = "") -> Dict[str, Any]:
+        """Play a short identification chime ONLY to a single speaker (by channel OR by MAC)."""
+        script = str(self.repo_dir / "scripts" / "identify-speaker.sh")
+        if mac:
+            mac_u = mac.strip().upper()
+            if not MAC_RE.match(mac_u):
+                raise ValueError("Invalid Bluetooth MAC address")
+            rc, out, err = self.runner([script, "--mac", mac_u])
+            if rc != 0:
+                return {"ok": False, "error": summarize_error(out, err, f"Beep failed (exit {rc})")}
+            return {"ok": True, "mac": mac_u}
+
         ch = channel.strip().upper()
         if ch not in CHANNELS:
             raise ValueError(f"channel must be one of {CHANNELS}")
-        script = str(self.repo_dir / "scripts" / "identify-speaker.sh")
         rc, out, err = self.runner([script, ch])
         if rc != 0:
-            return {"ok": False, "error": (err or out).strip() or f"Identify tone failed (exit {rc})"}
+            return {"ok": False, "error": summarize_error(out, err, f"Beep failed (exit {rc})")}
         return {"ok": True, "channel": ch}

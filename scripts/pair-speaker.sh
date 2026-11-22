@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# Non-interactive single-speaker pairing & channel identification helper (Stage 1).
+# Non-interactive KALLSUP speaker pairing, connecting, and channel assignment helper.
 #
 # Usage:
-#   ./scripts/pair-speaker.sh FL [scan_seconds] [adapter_hci]
-#   ./scripts/pair-speaker.sh --mac AA:BB:CC:DD:EE:FF FL [adapter_hci]
-#
-# Scans for a KALLSUP speaker in pairing mode (LED breathing white), pairs/trusts/connects it,
-# plays a 3-second identification tone ONLY to that speaker, and saves its MAC + PipeWire node
-# into config/speakers.local.
+#   ./scripts/pair-speaker.sh --connect-only <MAC>
+#   ./scripts/pair-speaker.sh --mac <MAC> <FL|FR|RL|RR> [adapter]
+#   ./scripts/pair-speaker.sh <FL|FR|RL|RR> [scan_seconds] [adapter]
 
 set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,87 +13,106 @@ source "${REPO_DIR}/install.d/00-common.sh"
 
 load_configs
 
+CONNECT_ONLY=0
 MAC=""
-if [[ "${1:-}" == "--mac" ]]; then
+CH=""
+ADAPTER="hci0"
+SCAN_SECS="15"
+
+if [[ "${1:-}" == "--connect-only" ]]; then
+  CONNECT_ONLY=1
+  MAC="${2:?--connect-only requires a Bluetooth MAC address}"
+elif [[ "${1:-}" == "--mac" ]]; then
   MAC="${2:?--mac requires a Bluetooth MAC address}"
-  shift 2
+  CH="${3:?Usage: $0 --mac <MAC> <FL|FR|RL|RR> [adapter]}"
+  ADAPTER="${4:-hci0}"
+else
+  CH="${1:?Usage: $0 [--connect-only <MAC> | --mac <MAC> <CH> | <CH> [scan_secs]]}"
+  SCAN_SECS="${2:-15}"
+  ADAPTER="${3:-hci0}"
 fi
 
-CH="${1:?Usage: $0 [--mac AA:BB:CC:DD:EE:FF] <FL|FR|RL|RR> [scan_seconds] [adapter]}"
-CH="${CH^^}"
-case "$CH" in
-  FL|FR|RL|RR) ;;
-  *) die "Channel must be one of FL, FR, RL, RR (got: ${CH})" ;;
-esac
-
-SCAN_SECS="${2:-15}"
-ADAPTER="${3:-hci0}"
+if [[ -n "$CH" ]]; then
+  CH="${CH^^}"
+  case "$CH" in
+    FL|FR|RL|RR) ;;
+    *) die "Channel must be FL, FR, RL, or RR (got: ${CH})" ;;
+  esac
+fi
 
 if [[ -z "$MAC" ]]; then
   log_info "Scanning for KALLSUP speakers for ${SCAN_SECS}s..."
   bluetoothctl --timeout "$SCAN_SECS" scan on >/dev/null 2>&1 || true
 
-  # Collect candidate KALLSUP devices not already assigned in speakers.local
   EXISTING_MACS="${SPEAKER_FL_MAC:-} ${SPEAKER_FR_MAC:-} ${SPEAKER_RL_MAC:-} ${SPEAKER_RR_MAC:-}"
   CANDIDATES=()
   while IFS= read -r line; do
     dev_mac="$(awk '{print $2}' <<<"$line")"
-    if [[ " ${EXISTING_MACS^^} " == *" ${dev_mac^^} "* ]]; then
-      continue
-    fi
+    [[ " ${EXISTING_MACS^^} " == *" ${dev_mac^^} "* ]] && continue
     CANDIDATES+=("$line")
   done < <(bluetoothctl devices | grep -iE 'KALLSUP|IKEA' || true)
 
   if [[ ${#CANDIDATES[@]} -eq 0 ]]; then
-    log_warn "No unassigned KALLSUP devices found. All visible Bluetooth devices:"
-    bluetoothctl devices
-    die "Put the ${CH} speaker into pairing mode (hold System ~3s until red blink then breathing white) and retry, or pass --mac <MAC>."
+    die "No unassigned KALLSUP found. Hold System ~3 s until LED blinks red then breathes white, and retry."
   fi
-
-  log_info "Found unassigned KALLSUP candidate(s):"
-  printf '  %s\n' "${CANDIDATES[@]}"
   MAC="$(awk '{print $2}' <<<"${CANDIDATES[0]}")"
 fi
 
-log_info "Pairing, trusting, and connecting ${CH} -> ${MAC}..."
-bluetoothctl pair "$MAC" || true
-bluetoothctl trust "$MAC"
-bluetoothctl connect "$MAC"
-sleep 2
+MAC="${MAC^^}"
+INFO="$(bluetoothctl info "$MAC" 2>/dev/null || true)"
+
+# Ensure speaker is paired (fail clearly if not in pairing mode instead of hitting I/O error on connect)
+if ! printf '%s\n' "$INFO" | grep -q 'Paired: yes'; then
+  log_info "Pairing ${MAC}..."
+  PAIR_OUT="$(timeout 15 bluetoothctl pair "$MAC" 2>&1 || true)"
+  INFO="$(bluetoothctl info "$MAC" 2>/dev/null || true)"
+  if ! printf '%s\n' "$INFO" | grep -q 'Paired: yes'; then
+    die "Could not pair ${MAC}. Hold the speaker's System button ~3 s until it blinks red then breathes white, and try again."
+  fi
+fi
+
+bluetoothctl trust "$MAC" >/dev/null 2>&1 || true
+
+# Connect if not already connected
+if ! printf '%s\n' "$INFO" | grep -q 'Connected: yes'; then
+  log_info "Connecting ${MAC}..."
+  if ! timeout 15 bluetoothctl connect "$MAC" >/dev/null 2>&1; then
+    die "Paired ${MAC} but could not connect. Make sure the speaker is powered on (not asleep) and try again."
+  fi
+  sleep 2
+fi
 
 PW_NODE="$(mac_to_pw_node "$MAC")"
-log_info "Detected PipeWire node for ${CH}: ${PW_NODE}"
+log_info "Connected ${MAC} -> PipeWire node ${PW_NODE}"
 
-# Save MAC, node, and adapter into config/speakers.local
-python3 - "${CONFIG_DIR}/speakers.local" "$CH" "$MAC" "$PW_NODE" "$ADAPTER" <<'PY'
+# Save to config/speakers.local if a channel was requested (and deduplicate MAC across slots)
+if [[ $CONNECT_ONLY -eq 0 && -n "$CH" ]]; then
+  python3 - "${CONFIG_DIR}/speakers.local" "$CH" "$MAC" "$PW_NODE" "$ADAPTER" <<'PY'
 import pathlib, re, sys
-p, ch, mac, node, adapter = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+p, ch, mac, node, adapter = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3].upper(), sys.argv[4], sys.argv[5]
 txt = p.read_text(encoding="utf-8")
-for k, v in [(f"SPEAKER_{ch}_MAC", mac), (f"SPEAKER_{ch}_NODE", node), (f"SPEAKER_{ch}_ADAPTER", adapter)]:
-    if re.search(rf'^{k}=', txt, re.M):
-        txt = re.sub(rf'^{k}=.*$', f'{k}="{v}"', txt, flags=re.M)
-    else:
-        txt += f'\n{k}="{v}"\n'
+
+def set_key(s: str, k: str, v: str) -> str:
+    if re.search(rf'^{k}=', s, re.M):
+        return re.sub(rf'^{k}=.*$', f'{k}="{v}"', s, flags=re.M)
+    return s + f'\n{k}="{v}"\n'
+
+# Remove this MAC from any other channel slot so one speaker is never duplicated
+for other in ("FL", "FR", "RL", "RR"):
+    if other == ch:
+        continue
+    m = re.search(rf'^SPEAKER_{other}_MAC="([^"]*)"', txt, re.M)
+    if m and m.group(1).strip().upper() == mac:
+        txt = set_key(txt, f"SPEAKER_{other}_MAC", "")
+        txt = set_key(txt, f"SPEAKER_{other}_NODE", "")
+
+txt = set_key(txt, f"SPEAKER_{ch}_MAC", mac)
+txt = set_key(txt, f"SPEAKER_{ch}_NODE", node)
+txt = set_key(txt, f"SPEAKER_{ch}_ADAPTER", adapter)
 p.write_text(txt, encoding="utf-8")
 PY
-
-log_ok "Saved ${CH} = ${MAC} (${PW_NODE}) in config/speakers.local"
-
-# Play a clean 3-second identification chime directly to THIS speaker only
-TONE_WAV="/tmp/airplay-surround-id-${CH}.wav"
-FREQ=440
-case "$CH" in
-  FL) FREQ=440 ;;
-  FR) FREQ=554 ;;
-  RL) FREQ=659 ;;
-  RR) FREQ=880 ;;
-esac
-
-if command -v sox >/dev/null 2>&1; then
-  sox -n -r 48000 -c 1 "$TONE_WAV" synth 0.6 sine "$FREQ" pad 0.2 synth 0.6 sine "$FREQ" pad 0.2 synth 0.6 sine "$FREQ" gain -6
-  if command -v pw-play >/dev/null 2>&1; then
-    log_info "Playing identification beeps (${FREQ} Hz) ONLY to ${CH} (${PW_NODE})..."
-    pw-play --target="$PW_NODE" "$TONE_WAV" || true
-  fi
-  rm -f "$TONE_WAV"
+  log_ok "Assigned ${CH} = ${MAC} (${PW_NODE})"
 fi
+
+# Play an unmistakable identification chime directly on THIS speaker so user hears which box it is
+"${REPO_DIR}/scripts/identify-speaker.sh" --mac "$MAC" >/dev/null 2>&1 || true

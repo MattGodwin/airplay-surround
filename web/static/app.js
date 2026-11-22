@@ -528,24 +528,20 @@
 
   function setPairSlot(ch) {
     selectedPairSlot = ch;
-    document.querySelectorAll("#pair-slot-picker .seg-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.slot === ch);
-    });
-    const unpairBtn = $("bt-unpair-btn");
-    const sp = state?.speakers?.[ch];
-    if (unpairBtn) {
-      unpairBtn.textContent = `Forget ${ch}`;
-      unpairBtn.classList.toggle("hidden", !(sp && sp.configured));
-    }
   }
 
   function renderScanResults() {
     const root = $("bt-scan-results");
     const showAll = $("bt-show-all").checked;
-    const filtered = showAll ? lastScanDevices : lastScanDevices.filter((d) => d.is_kallsup);
+    const filtered = showAll ? lastScanDevices : lastScanDevices.filter((d) => d.is_kallsup || d.assigned_channel);
+    const kCount = lastScanDevices.filter((d) => d.is_kallsup).length;
+    if ($("bt-found-count")) {
+      $("bt-found-count").textContent = `${kCount} KALLSUP found`;
+    }
+
     if (filtered.length === 0) {
       root.innerHTML = `<p class="help-text">${
-        lastScanDevices.length > 0 ? "No KALLSUP devices found. Enable 'All devices' or re-scan." : "No devices found."
+        lastScanDevices.length > 0 ? "No KALLSUP devices found. Enable 'All devices' or re-scan." : "Tap Scan while your KALLSUP speakers are breathing white."
       }</p>`;
       return;
     }
@@ -553,35 +549,106 @@
     root.innerHTML = "";
     filtered.forEach((dev) => {
       const row = document.createElement("div");
-      row.className = `bt-item ${dev.is_kallsup ? "kallsup" : ""}`;
-      const assignedTag = dev.assigned_channel ? ` (${dev.assigned_channel})` : "";
+      row.className = `bt-item ${dev.connected ? "connected" : ""}`;
+      const statusText = dev.connected ? "Connected" : (dev.paired ? "Paired (offline)" : "New");
+      const title = dev.is_kallsup ? `${dev.name} · ${dev.short_id || dev.mac.slice(-5)}` : dev.name;
+
       row.innerHTML = `
-        <div class="bt-info">
-          <div class="bt-name">${dev.name}${assignedTag}</div>
-          <div class="bt-mac">${dev.mac}</div>
+        <div class="bt-item-head">
+          <div class="bt-info">
+            <div class="bt-name">${title}</div>
+            <div class="bt-mac">${dev.mac} · ${statusText}</div>
+          </div>
+          <div class="btn-group">
+            ${dev.connected
+              ? `<button type="button" class="btn sm" data-beep-mac="${dev.mac}">Beep</button>`
+              : `<button type="button" class="btn sm primary" data-connect-mac="${dev.mac}">Connect</button>`
+            }
+            <button type="button" class="btn sm danger" data-forget-mac="${dev.mac}" title="Remove from Bluetooth">×</button>
+          </div>
         </div>
-        <button type="button" class="btn sm primary">Pair ${selectedPairSlot}</button>
+        ${dev.connected ? `
+        <div class="bt-slot-row" role="group" aria-label="Assign speaker position">
+          ${CHANNELS.map((ch) => `<button type="button" class="bt-slot-btn ${dev.assigned_channel === ch ? "active" : ""}" data-assign-mac="${dev.mac}" data-assign-ch="${ch}">${ch}</button>`).join("")}
+        </div>` : ""}
       `;
-      const pairBtn = row.querySelector("button");
-      pairBtn.addEventListener("click", async () => {
-        pairBtn.disabled = true;
-        pairBtn.textContent = "Pairing...";
-        $("pair-error").classList.add("hidden");
-        try {
-          await api("/api/bluetooth/pair", { method: "POST", body: JSON.stringify({ channel: selectedPairSlot, mac: dev.mac }) });
-          showToast(`Paired ${selectedPairSlot}`);
-          const nextUnpaired = CHANNELS.find((c) => c !== selectedPairSlot && !(state?.speakers?.[c]?.configured));
-          if (nextUnpaired) setPairSlot(nextUnpaired);
-          await refresh();
-          renderScanResults();
-        } catch (err) {
-          $("pair-error").textContent = `Could not pair ${selectedPairSlot}: ${err.message}`;
-          $("pair-error").classList.remove("hidden");
-          showToast(`Pairing failed — see error above`);
-          pairBtn.disabled = false;
-          pairBtn.textContent = `Pair ${selectedPairSlot}`;
-        }
+
+      const connBtn = row.querySelector("[data-connect-mac]");
+      if (connBtn) {
+        connBtn.addEventListener("click", async () => {
+          connBtn.disabled = true;
+          connBtn.textContent = "Connecting...";
+          $("pair-error").classList.add("hidden");
+          try {
+            const res = await api("/api/bluetooth/connect", { method: "POST", body: JSON.stringify({ mac: dev.mac }) });
+            if (res.devices) lastScanDevices = res.devices;
+            showToast(`Connected ${title} — listen for chime`);
+            await refresh();
+            renderScanResults();
+          } catch (err) {
+            $("pair-error").textContent = err.message;
+            $("pair-error").classList.remove("hidden");
+            connBtn.disabled = false;
+            connBtn.textContent = "Connect";
+          }
+        });
+      }
+
+      const beepBtn = row.querySelector("[data-beep-mac]");
+      if (beepBtn) {
+        beepBtn.addEventListener("click", async () => {
+          beepBtn.disabled = true;
+          $("pair-error").classList.add("hidden");
+          try {
+            await api("/api/bluetooth/identify", { method: "POST", body: JSON.stringify({ mac: dev.mac }) });
+            showToast(`Beeping ${title}`);
+          } catch (err) {
+            $("pair-error").textContent = err.message;
+            $("pair-error").classList.remove("hidden");
+          } finally {
+            beepBtn.disabled = false;
+          }
+        });
+      }
+
+      const forgetBtn = row.querySelector("[data-forget-mac]");
+      if (forgetBtn) {
+        forgetBtn.addEventListener("click", async () => {
+          if (!window.confirm(`Forget ${title} (${dev.mac})?`)) return;
+          forgetBtn.disabled = true;
+          try {
+            const res = await api("/api/bluetooth/forget", { method: "POST", body: JSON.stringify({ mac: dev.mac }) });
+            if (res.devices) lastScanDevices = res.devices;
+            showToast(`Removed ${title}`);
+            await refresh();
+            renderScanResults();
+          } catch (err) {
+            $("pair-error").textContent = err.message;
+            $("pair-error").classList.remove("hidden");
+            forgetBtn.disabled = false;
+          }
+        });
+      }
+
+      row.querySelectorAll("[data-assign-ch]").forEach((slotBtn) => {
+        slotBtn.addEventListener("click", async () => {
+          const ch = slotBtn.dataset.assignCh;
+          slotBtn.disabled = true;
+          $("pair-error").classList.add("hidden");
+          try {
+            const res = await api("/api/bluetooth/assign", { method: "POST", body: JSON.stringify({ mac: dev.mac, channel: ch }) });
+            if (res.devices) lastScanDevices = res.devices;
+            showToast(`Assigned ${title} → ${ch}`);
+            await refresh();
+            renderScanResults();
+          } catch (err) {
+            $("pair-error").textContent = err.message;
+            $("pair-error").classList.remove("hidden");
+            slotBtn.disabled = false;
+          }
+        });
       });
+
       root.appendChild(row);
     });
   }
@@ -672,9 +739,12 @@
     }
 
     renderSpeakersGrid(data.speakers || {});
+    if (Array.isArray(data.bluetooth_devices)) {
+      lastScanDevices = data.bluetooth_devices;
+      renderScanResults();
+    }
     renderRoomViz();
     renderInspector();
-    setPairSlot(selectedPairSlot);
 
     if (!tuningInitialized) initTuningRows(s.speakers || {});
   }
@@ -916,40 +986,22 @@
       if (name) saveSettings({ airplay_name: name }, `Renamed to ${name}`);
     });
 
-    document.querySelectorAll("#pair-slot-picker .seg-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        setPairSlot(btn.dataset.slot);
-        if (lastScanDevices.length > 0) renderScanResults();
-      });
-    });
     $("bt-show-all").addEventListener("change", () => {
-      if (lastScanDevices.length > 0) renderScanResults();
-    });
-    $("bt-unpair-btn").addEventListener("click", async () => {
-      if (!window.confirm(`Forget and unpair speaker ${selectedPairSlot}?`)) return;
-      const btn = $("bt-unpair-btn");
-      btn.disabled = true;
-      try {
-        await api("/api/bluetooth/unpair", { method: "POST", body: JSON.stringify({ channel: selectedPairSlot }) });
-        showToast(`Removed ${selectedPairSlot}`);
-        await refresh();
-      } catch (err) {
-        showToast(`Unpair failed: ${err.message}`);
-      } finally {
-        btn.disabled = false;
-      }
+      renderScanResults();
     });
     $("bt-scan-btn").addEventListener("click", async () => {
       const btn = $("bt-scan-btn");
       btn.disabled = true;
       btn.textContent = "Scanning...";
-      $("bt-scan-results").innerHTML = `<p class="help-text">Scanning for nearby Bluetooth devices...</p>`;
+      $("pair-error").classList.add("hidden");
+      $("bt-scan-results").innerHTML = `<p class="help-text">Scanning for nearby Bluetooth devices (8 s)...</p>`;
       try {
         const res = await api("/api/bluetooth/scan", { method: "POST", body: JSON.stringify({ duration: 8 }) });
         lastScanDevices = res.devices || [];
         renderScanResults();
       } catch (err) {
-        $("bt-scan-results").innerHTML = `<p class="error-text">${err.message}</p>`;
+        $("pair-error").textContent = err.message;
+        $("pair-error").classList.remove("hidden");
       } finally {
         btn.disabled = false;
         btn.textContent = "Scan (8 s)";

@@ -97,11 +97,16 @@ context.properties = {
 }
 EOF
 
-  # 2. quad_sink (4.0 virtual sink via context.objects) + 4 non-fallback mono loopbacks
+  # Remove any legacy split drop-in files so only one unified context.modules file exists
+  rm -f "${pw_dir}/20-airplay-surround-quad.conf" \
+        "${pw_dir}/25-airplay-surround-eq.conf" \
+        "${pw_dir}/30-airplay-surround-upmix-fc.conf"
+
+  # 2. Unified PipeWire surround config: quad_sink (context.objects) + EQ + upmix + 4 loopbacks (single context.modules)
   {
     cat <<'EOF'
 # Managed by airplay-surround (scripts/apply-audio.sh)
-# Virtual 4.0 Surround sink + 4 dedicated non-fallback mono loopbacks to KALLSUP BT speakers.
+# Unified PipeWire config: 4.0 quad_sink + optional 6-stage KALLSUP EQ + optional L-R upmix + 4 non-fallback mono loopbacks.
 context.objects = [
   {
     factory = adapter
@@ -126,64 +131,13 @@ context.objects = [
 context.modules = [
 EOF
 
-    for ch in FL FR RL RR; do
-      local ch_lc="${ch,,}"
-      local mac_var="SPEAKER_${ch}_MAC"
-      local node_var="SPEAKER_${ch}_NODE"
-      local delay_var="DELAY_${ch}_MS"
-      local mac="${!mac_var:-}"
-      local explicit_node="${!node_var:-}"
-      local delay_ms="${!delay_var:-0}"
-
-      if [[ -z "$mac" && -z "$explicit_node" ]]; then
-        continue
+    # 2a. 6-Stage Biquad Parametric EQ (auto-cloned across FL FR RL RR by PipeWire)
+    if [[ "$EQ_ENABLED" == "1" ]]; then
+      local hpf_freq="$EQ_HPF_HZ"
+      if [[ "$EQ_HPF_ENABLED" != "1" ]]; then
+        hpf_freq="15.0"
       fi
-
-      local pw_node
-      pw_node="$(mac_to_pw_node "$mac" "$explicit_node")"
-      local delay_sec
-      delay_sec="$(ms_to_sec "$delay_ms")"
-
       cat <<EOF
-  {
-    name = libpipewire-module-loopback
-    args = {
-      node.description = "Surround ${ch} Loopback"
-      target.delay.sec = ${delay_sec}
-      capture.props = {
-        node.name           = "quad_loopback_${ch_lc}.in"
-        target.object       = "quad_sink"
-        stream.capture.sink = true
-        stream.dont-remix   = true
-        node.passive        = true
-        audio.position      = [ ${ch} ]
-      }
-      playback.props = {
-        node.name          = "quad_loopback_${ch_lc}.out"
-        target.object      = "${pw_node}"
-        node.dont-fallback = true
-        node.passive       = true
-        audio.position     = [ MONO ]
-      }
-    }
-  }
-EOF
-    done
-
-    printf ']\n'
-  } > "${pw_dir}/20-airplay-surround-quad.conf"
-
-  # 3. 6-Stage Biquad Parametric EQ (auto-duplicated across FL FR RL RR by PipeWire)
-  if [[ "$EQ_ENABLED" == "1" ]]; then
-    local hpf_freq="$EQ_HPF_HZ"
-    if [[ "$EQ_HPF_ENABLED" != "1" ]]; then
-      hpf_freq="15.0"
-    fi
-    cat > "${pw_dir}/25-airplay-surround-eq.conf" <<EOF
-# Managed by airplay-surround (scripts/apply-audio.sh)
-# 6-stage biquad parametric EQ tuned for IKEA KALLSUP (1.8" 3W full-range mono cubes).
-# Every node is 1-in/1-out and inputs/outputs are omitted so PipeWire clones the chain across 4 channels.
-context.modules = [
   {
     name = libpipewire-module-filter-chain
     args = {
@@ -262,27 +216,113 @@ context.modules = [
       }
     }
   }
-]
 EOF
-    log_ok "Rendered 6-stage PipeWire biquad EQ (HPF=${hpf_freq}Hz, preamp=${EQ_PREAMP_DB}dB)"
-  else
-    rm -f "${pw_dir}/25-airplay-surround-eq.conf"
-    log_info "PipeWire EQ bypassed (EQ_ENABLED=0)"
-  fi
+    fi
 
-  # 4. Stereo -> Quad upmix (built-in PSD preferred, filter-chain fallback)
+    # 2b. Optional Filter-Chain L-R Upmixer
+    if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
+      local rear_delay_sec
+      rear_delay_sec="$(ms_to_sec "$UPMIX_REAR_DELAY_MS")"
+      cat <<EOF
+  {
+    name = libpipewire-module-filter-chain
+    args = {
+      node.description = "Surround (Filter-Chain Upmix)"
+      media.name       = "Surround Upmix"
+      filter.graph = {
+        nodes = [
+          { type = builtin name = copy_fl label = copy }
+          { type = builtin name = copy_fr label = copy }
+          { type = builtin name = diff_rl label = mixer control = { "Gain 1" = 0.5 "Gain 2" = -0.5 } }
+          { type = builtin name = diff_rr label = mixer control = { "Gain 1" = -0.5 "Gain 2" = 0.5 } }
+          { type = builtin name = delay_rl label = delay config = { "max-delay" = 0.20 } control = { "Delay (s)" = ${rear_delay_sec} } }
+          { type = builtin name = delay_rr label = delay config = { "max-delay" = 0.20 } control = { "Delay (s)" = ${rear_delay_sec} } }
+        ]
+        links = [
+          { output = "copy_fl:Out" input = "diff_rl:In 1" }
+          { output = "copy_fr:Out" input = "diff_rl:In 2" }
+          { output = "copy_fl:Out" input = "diff_rr:In 1" }
+          { output = "copy_fr:Out" input = "diff_rr:In 2" }
+          { output = "diff_rl:Out" input = "delay_rl:In" }
+          { output = "diff_rr:Out" input = "delay_rr:In" }
+        ]
+        inputs  = [ "copy_fl:In" "copy_fr:In" ]
+        outputs = [ "copy_fl:Out" "copy_fr:Out" "delay_rl:Out" "delay_rr:Out" ]
+      }
+      capture.props = {
+        node.name      = "quad_upmix_in"
+        media.class    = Audio/Sink
+        audio.channels = 2
+        audio.position = [ FL FR ]
+      }
+      playback.props = {
+        node.name          = "quad_upmix_out"
+        target.object      = "${UPMIX_TARGET_DOWNSTREAM}"
+        node.passive       = true
+        node.dont-fallback = true
+        stream.dont-remix  = true
+        audio.channels     = 4
+        audio.position     = [ FL FR RL RR ]
+      }
+    }
+  }
+EOF
+    fi
+
+    # 2c. 4 Non-Fallback Mono Loopbacks (one per configured KALLSUP speaker)
+    for ch in FL FR RL RR; do
+      local ch_lc="${ch,,}"
+      local mac_var="SPEAKER_${ch}_MAC"
+      local node_var="SPEAKER_${ch}_NODE"
+      local delay_var="DELAY_${ch}_MS"
+      local mac="${!mac_var:-}"
+      local explicit_node="${!node_var:-}"
+      local delay_ms="${!delay_var:-0}"
+
+      if [[ -z "$mac" && -z "$explicit_node" ]]; then
+        continue
+      fi
+
+      local pw_node
+      pw_node="$(mac_to_pw_node "$mac" "$explicit_node")"
+      local delay_sec
+      delay_sec="$(ms_to_sec "$delay_ms")"
+
+      cat <<EOF
+  {
+    name = libpipewire-module-loopback
+    args = {
+      node.description = "Surround ${ch} Loopback"
+      target.delay.sec = ${delay_sec}
+      audio.channels   = 1
+      capture.props = {
+        node.name           = "quad_loopback_${ch_lc}.in"
+        target.object       = "quad_sink"
+        stream.capture.sink = true
+        stream.dont-remix   = true
+        node.passive        = true
+        audio.position      = [ ${ch} ]
+      }
+      playback.props = {
+        node.name          = "quad_loopback_${ch_lc}.out"
+        target.object      = "${pw_node}"
+        node.dont-fallback = true
+        node.passive       = true
+        audio.position     = [ MONO ]
+      }
+    }
+  }
+EOF
+    done
+
+    printf ']\n'
+  } > "${pw_dir}/20-airplay-surround.conf"
+
+  # 3. Client-side PSD upmix drop-ins (when UPMIX_MODE=psd)
   if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
     rm -f "${cli_dir}/20-airplay-surround-upmix.conf" "${pulse_dir}/20-airplay-surround-upmix.conf"
-    local rear_delay_sec
-    rear_delay_sec="$(ms_to_sec "$UPMIX_REAR_DELAY_MS")"
-    sed \
-      -e "s|\"Delay (s)\" = 0.015|\"Delay (s)\" = ${rear_delay_sec}|g" \
-      -e "s|target.object      = \"quad_sink\"|target.object      = \"${UPMIX_TARGET_DOWNSTREAM}\"|g" \
-      "${CONFIG_DIR}/pipewire/30-upmix-filter-chain.conf.example" \
-      > "${pw_dir}/30-airplay-surround-upmix-fc.conf"
-    log_ok "Rendered PipeWire filter-chain stereo->quad upmix (delay=${rear_delay_sec}s -> ${UPMIX_TARGET_DOWNSTREAM})"
+    log_ok "Rendered unified PipeWire config (EQ=${EQ_ENABLED}, L-R filter-chain upmix)"
   else
-    rm -f "${pw_dir}/30-airplay-surround-upmix-fc.conf"
     local upmix_conf
     upmix_conf=$(cat <<EOF
 # Managed by airplay-surround (scripts/apply-audio.sh)
@@ -295,7 +335,7 @@ EOF
 )
     printf '%s\n' "$upmix_conf" > "${cli_dir}/20-airplay-surround-upmix.conf"
     printf '%s\n' "$upmix_conf" > "${pulse_dir}/20-airplay-surround-upmix.conf"
-    log_ok "Rendered PipeWire PSD upmix (rear-delay=${UPMIX_REAR_DELAY_MS}ms)"
+    log_ok "Rendered unified PipeWire config (EQ=${EQ_ENABLED}, PSD upmix rear-delay=${UPMIX_REAR_DELAY_MS}ms)"
   fi
 }
 

@@ -187,26 +187,44 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         self.assertTrue(any("bt-reconnect.sh" in c[0] for c in self.commands))
 
     def test_bluetooth_scan_pair_identify_unpair(self) -> None:
-        # Scan prioritizes unassigned KALLSUP first
+        # Scan prioritizes connected/paired KALLSUP devices first
         code, res, _ = self._req("/api/bluetooth/scan", method="POST", body={"duration": 5})
         self.assertEqual(code, 200)
         self.assertTrue(res["ok"])
         devs = res["devices"]
-        self.assertEqual(devs[0]["mac"], "AA:BB:CC:DD:EE:03")
-        self.assertTrue(devs[0]["is_kallsup"])
-        self.assertIsNone(devs[0]["assigned_channel"])
-        self.assertEqual(devs[1]["assigned_channel"], "FL")
+        kallsup_macs = [d["mac"] for d in devs if d["is_kallsup"]]
+        self.assertIn("AA:BB:CC:DD:EE:01", kallsup_macs)
+        self.assertIn("AA:BB:CC:DD:EE:03", kallsup_macs)
 
-        # Pair RL -> runs pair-speaker.sh then apply-audio.sh
+        # Connect-only by MAC
+        code, res, _ = self._req("/api/bluetooth/connect", method="POST", body={"mac": "AA:BB:CC:DD:EE:03"})
+        self.assertEqual(code, 200)
+        self.assertTrue(any("--connect-only" in c and "AA:BB:CC:DD:EE:03" in c for c in self.commands))
+
+        # Identify chime by MAC (before assigning to a slot!)
+        code, res, _ = self._req("/api/bluetooth/identify", method="POST", body={"mac": "AA:BB:CC:DD:EE:03"})
+        self.assertEqual(code, 200)
+        self.assertTrue(any("identify-speaker.sh" in c[0] and "--mac" in c for c in self.commands))
+
+        # Assign connected speaker to RL, then swap FL <-> RL without duplicating MACs
         code, res, _ = self._req(
-            "/api/bluetooth/pair",
+            "/api/bluetooth/assign",
             method="POST",
-            body={"channel": "RL", "mac": "AA:BB:CC:DD:EE:03"},
+            body={"mac": "AA:BB:CC:DD:EE:03", "channel": "RL"},
         )
         self.assertEqual(code, 200)
-        self.assertTrue(res["ok"])
-        self.assertTrue(any("pair-speaker.sh" in c[0] and "--mac" in c and "RL" in c for c in self.commands))
-        self.assertTrue(any("apply-audio.sh" in c[0] and "--restart-pipewire" in c for c in self.commands))
+        saved = parse_shell_kv(self.tmp / "config" / "speakers.local")
+        self.assertEqual(saved["SPEAKER_RL_MAC"], "AA:BB:CC:DD:EE:03")
+
+        code, res, _ = self._req(
+            "/api/bluetooth/assign",
+            method="POST",
+            body={"mac": "AA:BB:CC:DD:EE:03", "channel": "FL"},
+        )
+        self.assertEqual(code, 200)
+        saved = parse_shell_kv(self.tmp / "config" / "speakers.local")
+        self.assertEqual(saved["SPEAKER_FL_MAC"], "AA:BB:CC:DD:EE:03")
+        self.assertEqual(saved["SPEAKER_RL_MAC"], "AA:BB:CC:DD:EE:01")
 
         # Invalid MAC rejected
         code, err, _ = self._req(
@@ -217,15 +235,9 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         self.assertEqual(code, 400)
         self.assertFalse(err["ok"])
 
-        # Identify chime
-        code, res, _ = self._req("/api/bluetooth/identify", method="POST", body={"channel": "FL"})
+        # Forget by MAC clears slot
+        code, res, _ = self._req("/api/bluetooth/forget", method="POST", body={"mac": "AA:BB:CC:DD:EE:03"})
         self.assertEqual(code, 200)
-        self.assertTrue(any("identify-speaker.sh" in c[0] and "FL" in c for c in self.commands))
-
-        # Unpair FL clears config/speakers.local
-        code, res, _ = self._req("/api/bluetooth/unpair", method="POST", body={"channel": "FL"})
-        self.assertEqual(code, 200)
-        self.assertEqual(res["removed_mac"], "AA:BB:CC:DD:EE:01")
         saved = parse_shell_kv(self.tmp / "config" / "speakers.local")
         self.assertEqual(saved["SPEAKER_FL_MAC"], "")
 

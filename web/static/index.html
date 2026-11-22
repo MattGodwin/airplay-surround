@@ -370,27 +370,20 @@
 
       <!-- ==================== TAB 4: PAIR & SYSTEM ==================== -->
       <section class="tab-panel" id="tab-system" data-tab="system">
-        <!-- Guided KALLSUP Pairing -->
+        <!-- Guided KALLSUP Pairing: Connect -> Beep -> Assign -->
         <article class="card">
           <div class="card-head">
-            <h2>Pair Speaker</h2>
-            <button type="button" id="bt-unpair-btn" class="btn sm danger hidden">Forget FL</button>
+            <h2>Pair &amp; Place Speakers</h2>
+            <button type="button" id="bt-scan-btn" class="btn sm primary">Scan (8 s)</button>
           </div>
           <ol class="pair-steps">
-            <li>Select target slot (FL, FR, RL, RR).</li>
-            <li>Hold System ~3 s until the LED blinks red, then breathes white.</li>
-            <li>Tap Scan, then tap the KALLSUP to pair, chime, and link.</li>
+            <li>Put each KALLSUP in pairing mode (hold System ~3 s until red blink, then breathing white) and tap <strong>Scan</strong>.</li>
+            <li>Tap <strong>Connect</strong> on each KALLSUP — it chimes immediately so you hear which box connected.</li>
+            <li>Tap <strong>Beep</strong> anytime to locate a speaker, then tap <strong>FL / FR / RL / RR</strong> to assign or swap its position.</li>
           </ol>
 
-          <div class="segmented four" id="pair-slot-picker" role="group" aria-label="Target speaker slot">
-            <button type="button" class="seg-btn active" data-slot="FL">FL</button>
-            <button type="button" class="seg-btn" data-slot="FR">FR</button>
-            <button type="button" class="seg-btn" data-slot="RL">RL</button>
-            <button type="button" class="seg-btn" data-slot="RR">RR</button>
-          </div>
-
-          <div class="bar-between mt-12">
-            <button type="button" id="bt-scan-btn" class="btn sm primary">Scan (8 s)</button>
+          <div class="bar-between">
+            <span class="meta-mono" id="bt-found-count">0 KALLSUP found</span>
             <label class="check-inline">
               <input type="checkbox" id="bt-show-all" />
               All devices
@@ -400,7 +393,7 @@
           <div id="pair-error" class="error-banner hidden" role="alert"></div>
 
           <div id="bt-scan-results" class="stack-8 mt-12">
-            <p class="help-text">Tap Scan while the speaker LED is breathing white.</p>
+            <p class="help-text">Tap Scan while your KALLSUP speakers are breathing white.</p>
           </div>
         </article>
 
