@@ -74,13 +74,21 @@ else
 fi
 
 # 5. User services
-for usvc in pipewire.service pipewire-pulse.service wireplumber.service airplay-surround-bt-reconnect.timer airplay-surround-shairport.service airplay-surround-web.service; do
+for usvc in pipewire.service pipewire-pulse.service wireplumber.service filter-chain.service airplay-surround-bt-reconnect.timer airplay-surround-shairport.service airplay-surround-web.service; do
   if systemctl --user is-active --quiet "$usvc" 2>/dev/null; then
     pass "User service active: ${usvc}"
   else
     fail "User service NOT active: ${usvc}"
   fi
 done
+
+# 5b. Multi-endpoint SBC SPA plugin loaded in WirePlumber (required for >1 SBC-only speaker)
+WP_PID="$(pidof wireplumber 2>/dev/null | awk '{print $1}' || true)"
+if [[ -n "$WP_PID" ]] && grep -q '/usr/local/lib/airplay-surround-spa/bluez5/libspa-codec-bluez5-sbc.so' "/proc/${WP_PID}/maps" 2>/dev/null; then
+  pass "Multi-SBC PipeWire plugin loaded (6 concurrent SBC endpoints)"
+else
+  fail "Multi-SBC PipeWire plugin NOT loaded in WirePlumber (only 1 SBC speaker will connect)"
+fi
 
 # 6. Firewall
 if command -v ufw >/dev/null 2>&1; then

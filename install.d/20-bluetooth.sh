@@ -70,6 +70,7 @@ def set_kv(content: str, section: str, key: str, value: str) -> str:
     return content[:m.start()] + header + body + content[m.end():]
 
 text = set_kv(text, "General", "ControllerMode", "bredr")
+text = set_kv(text, "General", "MultiProfile", "multiple")
 text = set_kv(text, "General", "FastConnectable", "true")
 text = set_kv(text, "Policy", "AutoEnable", "true")
 text = set_kv(text, "Policy", "ReconnectAttempts", "7")
@@ -153,6 +154,102 @@ monitor.bluez.rules = [
 EOF
   log_ok "Wrote WirePlumber 0.5+ config to ${WP_DIR}/51-airplay-surround-bluez.conf"
 fi
+
+log_section "Installing Multi-Endpoint PipeWire SBC Plugin (6 Concurrent SBC SEPs)"
+# BlueZ 5.x allocates 1 local AVDTP SEP per registered MediaEndpoint, and upstream PipeWire
+# registers only 1 /MediaEndpoint/A2DPSource/sbc per adapter — blocking >1 SBC-only speaker.
+# Building a drop-in libspa-codec-bluez5-sbc.so with 6 endpoints (sbc, sbc_1..sbc_5) loaded via
+# SPA_PLUGIN_DIR allows 4+ simultaneous KALLSUP speakers on a single adapter without touching /usr/lib.
+PW_UPSTREAM_VER="$(dpkg-query -W -f='${Version}' pipewire 2>/dev/null | sed 's/^[0-9]*://; s/-.*//' || echo '1.4.2')"
+SPA_ARCH_DIR="/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || echo aarch64-linux-gnu)/spa-0.2"
+SPA_OVERRIDE_DIR="/usr/local/lib/airplay-surround-spa"
+SPA_SBC_SO="${SPA_OVERRIDE_DIR}/bluez5/libspa-codec-bluez5-sbc.so"
+SPA_VER_STAMP="${SPA_OVERRIDE_DIR}/.pw-version"
+
+if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" != "$PW_UPSTREAM_VER" ]]; then
+  log_info "Building multi-SBC SPA plugin for PipeWire ${PW_UPSTREAM_VER}..."
+  if ! dpkg -s libsbc-dev >/dev/null 2>&1 || ! dpkg -s libspa-0.2-dev >/dev/null 2>&1; then
+    sudo apt-get update -qq
+    sudo apt-get install -y -qq libsbc-dev libspa-0.2-dev
+  fi
+  SBC_BUILD_DIR="$(mktemp -d /tmp/pw-sbc-multi.XXXXXX)"
+  PW_RAW_BASE="https://gitlab.freedesktop.org/pipewire/pipewire/-/raw/${PW_UPSTREAM_VER}/spa/plugins/bluez5"
+  for f in a2dp-codec-sbc.c media-codecs.c media-codecs.h defs.h a2dp-codec-caps.h bap-codec-caps.h rtp.h; do
+    curl -fsSL "${PW_RAW_BASE}/${f}" -o "${SBC_BUILD_DIR}/${f}"
+  done
+  printf '#pragma once\n#define HAVE_DBUS 1\n' > "${SBC_BUILD_DIR}/config.h"
+  python3 - "${SBC_BUILD_DIR}/a2dp-codec-sbc.c" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+src = p.read_text(encoding="utf-8")
+target = 'MEDIA_CODEC_EXPORT_DEF(\n\t"sbc",\n\t&a2dp_codec_sbc,\n\t&a2dp_codec_sbc_xq\n);'
+if target not in src:
+    raise SystemExit("Unexpected a2dp-codec-sbc.c export block")
+extra = '''#define SBC_EXTRA_ENDPOINT(idx, ep) \\
+const struct media_codec a2dp_codec_sbc_##idx = { \\
+\t.id = SPA_BLUETOOTH_AUDIO_CODEC_SBC, \\
+\t.codec_id = A2DP_CODEC_SBC, \\
+\t.name = "sbc", \\
+\t.description = "SBC", \\
+\t.endpoint_name = ep, \\
+\t.fill_caps = codec_fill_caps, \\
+\t.select_config = codec_select_config, \\
+\t.enum_config = codec_enum_config, \\
+\t.validate_config = codec_validate_config, \\
+\t.caps_preference_cmp = codec_caps_preference_cmp, \\
+\t.init = codec_init, \\
+\t.deinit = codec_deinit, \\
+\t.get_block_size = codec_get_block_size, \\
+\t.abr_process = codec_abr_process, \\
+\t.start_encode = codec_start_encode, \\
+\t.encode = codec_encode, \\
+\t.start_decode = codec_start_decode, \\
+\t.decode = codec_decode, \\
+\t.reduce_bitpool = codec_reduce_bitpool, \\
+\t.increase_bitpool = codec_increase_bitpool, \\
+\t.get_delay = codec_get_delay, \\
+};
+
+SBC_EXTRA_ENDPOINT(1, "sbc_1")
+SBC_EXTRA_ENDPOINT(2, "sbc_2")
+SBC_EXTRA_ENDPOINT(3, "sbc_3")
+SBC_EXTRA_ENDPOINT(4, "sbc_4")
+SBC_EXTRA_ENDPOINT(5, "sbc_5")
+
+MEDIA_CODEC_EXPORT_DEF(
+\t"sbc",
+\t&a2dp_codec_sbc,
+\t&a2dp_codec_sbc_1,
+\t&a2dp_codec_sbc_2,
+\t&a2dp_codec_sbc_3,
+\t&a2dp_codec_sbc_4,
+\t&a2dp_codec_sbc_5,
+\t&a2dp_codec_sbc_xq
+);'''
+p.write_text(src.replace(target, extra), encoding="utf-8")
+PY
+  # shellcheck disable=SC2046
+  gcc -O2 -shared -fPIC -DCODEC_PLUGIN \
+    -I"${SBC_BUILD_DIR}" \
+    $(pkg-config --cflags libspa-0.2 sbc) \
+    "${SBC_BUILD_DIR}/a2dp-codec-sbc.c" "${SBC_BUILD_DIR}/media-codecs.c" \
+    -o "${SBC_BUILD_DIR}/libspa-codec-bluez5-sbc.so" \
+    $(pkg-config --libs sbc) -lm
+  sudo install -d "${SPA_OVERRIDE_DIR}/bluez5"
+  sudo install -m 0644 "${SBC_BUILD_DIR}/libspa-codec-bluez5-sbc.so" "$SPA_SBC_SO"
+  printf '%s\n' "$PW_UPSTREAM_VER" | sudo tee "$SPA_VER_STAMP" >/dev/null
+  rm -rf "$SBC_BUILD_DIR"
+  log_ok "Built and installed ${SPA_SBC_SO} (PipeWire ${PW_UPSTREAM_VER})"
+else
+  log_ok "Multi-SBC SPA plugin already installed for PipeWire ${PW_UPSTREAM_VER}"
+fi
+
+mkdir -p "${HOME}/.config/systemd/user/wireplumber.service.d"
+cat > "${HOME}/.config/systemd/user/wireplumber.service.d/10-airplay-surround-multi-sbc.conf" <<EOF
+# Managed by airplay-surround: load 6-endpoint SBC plugin ahead of system SPA plugins
+[Service]
+Environment=SPA_PLUGIN_DIR=${SPA_OVERRIDE_DIR}:${SPA_ARCH_DIR}
+EOF
 
 log_section "Installing Bluetooth Reconnect User Timer"
 mkdir -p "${HOME}/.config/systemd/user"

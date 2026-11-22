@@ -61,23 +61,38 @@ fi
 MAC="${MAC^^}"
 INFO="$(bluetoothctl info "$MAC" 2>/dev/null || true)"
 
-# Ensure speaker is paired (fail clearly if not in pairing mode instead of hitting I/O error on connect)
-if ! printf '%s\n' "$INFO" | grep -q 'Paired: yes'; then
-  log_info "Pairing ${MAC}..."
-  PAIR_OUT="$(timeout 15 bluetoothctl pair "$MAC" 2>&1 || true)"
+# Ensure speaker is paired AND bonded (interactive piped session guarantees the NoInputNoOutput
+# pairing agent stays registered through the full handshake instead of exiting early).
+if ! printf '%s\n' "$INFO" | grep -q 'Paired: yes' || ! printf '%s\n' "$INFO" | grep -q 'Bonded: yes'; then
+  log_info "Pairing & bonding ${MAC}..."
+  # Pipe into bluetoothctl so agent stays registered while pair/trust run
+  (
+    printf 'agent NoInputNoOutput\n'
+    printf 'default-agent\n'
+    sleep 1
+    printf 'pair %s\n' "$MAC"
+    sleep 7
+    printf 'trust %s\n' "$MAC"
+    sleep 1
+    printf 'quit\n'
+  ) | timeout 18 bluetoothctl >/dev/null 2>&1 || true
+
   INFO="$(bluetoothctl info "$MAC" 2>/dev/null || true)"
   if ! printf '%s\n' "$INFO" | grep -q 'Paired: yes'; then
-    die "Could not pair ${MAC}. Hold the speaker's System button ~3 s until it blinks red then breathes white, and try again."
+    die "Could not pair ${MAC}. Hold System until LED breathes white (if double-blinking white, hold Sound 2 s first to exit multi-speaker mode) and try again."
   fi
 fi
 
 bluetoothctl trust "$MAC" >/dev/null 2>&1 || true
 
-# Connect if not already connected
+# Connect if not already connected (retry once after brief pause if BlueZ is finishing service discovery)
 if ! printf '%s\n' "$INFO" | grep -q 'Connected: yes'; then
   log_info "Connecting ${MAC}..."
   if ! timeout 15 bluetoothctl connect "$MAC" >/dev/null 2>&1; then
-    die "Paired ${MAC} but could not connect. Make sure the speaker is powered on (not asleep) and try again."
+    sleep 2
+    if ! timeout 15 bluetoothctl connect "$MAC" >/dev/null 2>&1; then
+      die "Paired ${MAC} but could not connect. Make sure the speaker is powered on (not asleep) and try again."
+    fi
   fi
   sleep 2
 fi
