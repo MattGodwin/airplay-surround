@@ -7,10 +7,10 @@
     RR: "Rear Right",
   };
   const SPEAKER_COORDS = {
-    FL: { x: 54, y: 66, group: "front", angle: 42 },
-    FR: { x: 306, y: 66, group: "front", angle: 138 },
-    RL: { x: 54, y: 244, group: "rear", angle: -42 },
-    RR: { x: 306, y: 244, group: "rear", angle: -138 },
+    FL: { x: 60, y: 74, group: "front", angle: 42 },
+    FR: { x: 300, y: 74, group: "front", angle: 138 },
+    RL: { x: 60, y: 234, group: "rear", angle: -42 },
+    RR: { x: 300, y: 234, group: "rear", angle: -138 },
   };
   const REAR_PRESET_DB = { quiet: -6.0, medium: 0.0, loud: 4.0 };
   const SAMPLE_RATE = 48000;
@@ -183,12 +183,25 @@
       const dotColor = sp.connected ? "#34d399" : (sp.configured ? "#f87171" : "#64748b");
       grp.appendChild(elSvg("circle", { cx: 14, cy: -14, r: 3.5, fill: dotColor }));
 
-      const badgeY = isRear ? 31 : -26;
+      const badgeY = isRear ? 35 : -30;
       const infoParts = [];
       if (delay > 0) infoParts.push(`+${delay}ms`);
       if (sp.battery != null) infoParts.push(`${sp.battery}%`);
       if (infoParts.length === 0) infoParts.push(sp.connected ? "LIVE" : (sp.configured ? "OFF" : "PAIR"));
-      grp.appendChild(elSvg("text", { x: 0, y: badgeY, "text-anchor": "middle", class: "svg-spk-meta" }, infoParts.join(" · ")));
+      const badgeTxt = infoParts.join(" · ");
+      const pillW = Math.max(36, badgeTxt.length * 5.6 + 10);
+      grp.appendChild(elSvg("rect", {
+        x: (-pillW / 2).toFixed(1),
+        y: (badgeY - 9.5).toFixed(1),
+        width: pillW.toFixed(1),
+        height: 13,
+        rx: 6.5,
+        fill: "#0b101b",
+        "fill-opacity": "0.92",
+        stroke: "rgba(148,163,184,0.22)",
+        "stroke-width": "0.8",
+      }));
+      grp.appendChild(elSvg("text", { x: 0, y: badgeY, "text-anchor": "middle", class: "svg-spk-meta" }, badgeTxt));
 
       grp.addEventListener("click", () => {
         selectedSpeaker = ch;
