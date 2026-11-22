@@ -304,6 +304,7 @@ EOF
       ${delay_line}
       capture.props = {
         node.name           = "quad_loopback_${ch_lc}.in"
+        node.group          = "quad_core"
         target.object       = "quad_sink"
         stream.capture.sink = true
         stream.dont-remix   = true
@@ -311,6 +312,7 @@ EOF
       }
       playback.props = {
         node.name          = "quad_loopback_${ch_lc}.out"
+        node.group         = "quad_bt_${ch_lc}"
         target.object      = "${pw_node}"
         node.dont-fallback = true
         audio.position     = [ MONO ]

@@ -128,10 +128,13 @@ wireplumber.profiles = {
   }
 }
 
-# A2DP source only (Pi streams out to remote speakers), plain SBC only, no SBC-XQ, no HFP/HSP.
+# A2DP source only (Pi streams out to remote speakers), plain SBC Mono (KALLSUP is mono),
+# no SBC-XQ, no HFP/HSP. Mono cuts Bluetooth airtime ~40% vs stereo with higher per-channel quality.
 monitor.bluez.properties = {
   bluez5.roles = [ a2dp_source ]
   bluez5.codecs = [ sbc ]
+  bluez5.default.channels = 1
+  bluez5.default.rate = 48000
   bluez5.enable-sbc-xq = false
   bluez5.enable-msbc = false
   bluez5.enable-hw-volume = true
@@ -166,7 +169,7 @@ SPA_OVERRIDE_DIR="/usr/local/lib/airplay-surround-spa"
 SPA_SBC_SO="${SPA_OVERRIDE_DIR}/bluez5/libspa-codec-bluez5-sbc.so"
 SPA_VER_STAMP="${SPA_OVERRIDE_DIR}/.pw-version"
 
-if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" != "$PW_UPSTREAM_VER" ]]; then
+if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" != "${PW_UPSTREAM_VER}-mono24" ]]; then
   log_info "Building multi-SBC SPA plugin for PipeWire ${PW_UPSTREAM_VER}..."
   if ! dpkg -s libsbc-dev >/dev/null 2>&1 || ! dpkg -s libspa-0.2-dev >/dev/null 2>&1; then
     sudo apt-get update -qq
@@ -182,6 +185,9 @@ if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" 
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 src = p.read_text(encoding="utf-8")
+# Cap mono default bitpool to 24 (~168 kbps mono = ~336 kbps stereo equiv) to reduce ACL pressure
+src = src.replace("return xq ? 39 : 29;", "return xq ? 39 : 24;")
+src = src.replace("return xq ? 43 : 32;", "return xq ? 43 : 24;")
 target = 'MEDIA_CODEC_EXPORT_DEF(\n\t"sbc",\n\t&a2dp_codec_sbc,\n\t&a2dp_codec_sbc_xq\n);'
 if target not in src:
     raise SystemExit("Unexpected a2dp-codec-sbc.c export block")
@@ -237,11 +243,23 @@ PY
     $(pkg-config --libs sbc) -lm
   sudo install -d "${SPA_OVERRIDE_DIR}/bluez5"
   sudo install -m 0644 "${SBC_BUILD_DIR}/libspa-codec-bluez5-sbc.so" "$SPA_SBC_SO"
-  printf '%s\n' "$PW_UPSTREAM_VER" | sudo tee "$SPA_VER_STAMP" >/dev/null
+  printf '%s\n' "${PW_UPSTREAM_VER}-mono24" | sudo tee "$SPA_VER_STAMP" >/dev/null
   rm -rf "$SBC_BUILD_DIR"
   log_ok "Built and installed ${SPA_SBC_SO} (PipeWire ${PW_UPSTREAM_VER})"
 else
   log_ok "Multi-SBC SPA plugin already installed for PipeWire ${PW_UPSTREAM_VER}"
+fi
+
+# Disable Wi-Fi power saving on BCM43455 combo chip (reduces BT/Wi-Fi coex stalls when on Wi-Fi)
+if [[ -d /etc/NetworkManager/conf.d ]]; then
+  sudo tee /etc/NetworkManager/conf.d/50-airplay-surround-wifi-powersave.conf >/dev/null <<'EOF'
+# Managed by airplay-surround: prevent Wi-Fi power-save bursts from stalling Bluetooth A2DP
+[connection]
+wifi.powersave = 2
+EOF
+fi
+if command -v iw >/dev/null 2>&1; then
+  sudo iw dev wlan0 set power_save off 2>/dev/null || true
 fi
 
 mkdir -p "${HOME}/.config/systemd/user/wireplumber.service.d"

@@ -11,10 +11,11 @@ source "${REPO_DIR}/install.d/00-common.sh"
 load_configs
 
 DURATION="${1:-120}"
+GAIN_DB="${2:--22}"
 START_TS="$(date '+%Y-%m-%d %H:%M:%S')"
 TMP_WAV="/tmp/airplay-surround-stress.wav"
 
-log_section "Bluetooth 4-Speaker Stress Test (${DURATION}s)"
+log_section "Bluetooth 4-Speaker Stress Test (${DURATION}s, gain ${GAIN_DB} dB)"
 for ch in FL FR RL RR; do
   mac_var="SPEAKER_${ch}_MAC"
   mac="${!mac_var:-}"
@@ -31,12 +32,14 @@ if ! command -v sox >/dev/null 2>&1; then
   die "sox is required to generate the stress-test signal."
 fi
 
-sox -n -r 48000 -c 4 "$TMP_WAV" synth "$DURATION" pinknoise gain -14
+sox -n -r 48000 -c 4 "$TMP_WAV" synth "$DURATION" pinknoise fade 0.5 "$DURATION" 0.5 gain "$GAIN_DB"
 trap 'rm -f "$TMP_WAV"' EXIT
 
-log_info "Playing 4-channel pink noise to quad_sink (or default sink) for ${DURATION}s..."
+log_info "Playing 4-channel pink noise to quad_eq_in / quad_sink for ${DURATION}s..."
 if command -v pw-play >/dev/null 2>&1; then
-  if wpctl status 2>/dev/null | grep -q 'Surround'; then
+  if pw-dump Node 2>/dev/null | grep -q '"quad_eq_in"'; then
+    pw-play --target=quad_eq_in "$TMP_WAV" &
+  elif pw-dump Node 2>/dev/null | grep -q '"quad_sink"'; then
     pw-play --target=quad_sink "$TMP_WAV" &
   else
     pw-play "$TMP_WAV" &
