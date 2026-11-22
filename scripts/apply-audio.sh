@@ -306,13 +306,29 @@ render_shairport() {
   local offset_sec
   offset_sec="$(ms_to_sec "$LIPSYNC_OFFSET_MS")"
 
+  # Detect exact backend name supported by installed shairport-sync (5.x uses "pipewire"/"pulseaudio", 4.x uses "pw"/"pa")
   local backend="$SHAIRPORT_BACKEND"
-  if [[ "$backend" == "pw" ]] && command -v shairport-sync >/dev/null 2>&1; then
-    local ver
-    ver="$(shairport-sync -V 2>&1 || true)"
-    if [[ "$ver" != *pw* && "$ver" != *pipewire* ]]; then
-      log_warn "shairport-sync binary lacks pw backend; falling back to pa (pipewire-pulse)"
-      backend="pa"
+  if command -v shairport-sync >/dev/null 2>&1; then
+    local help_out
+    help_out="$(shairport-sync -h 2>&1 || true)"
+    if [[ "$backend" == "pw" || "$backend" == "pipewire" ]]; then
+      if printf '%s\n' "$help_out" | grep -qE '^\s+pipewire\b'; then
+        backend="pipewire"
+      elif printf '%s\n' "$help_out" | grep -qE '^\s+pw\b'; then
+        backend="pw"
+      elif printf '%s\n' "$help_out" | grep -qE '^\s+pulseaudio\b'; then
+        log_warn "shairport-sync lacks PipeWire backend; falling back to pulseaudio"
+        backend="pulseaudio"
+      else
+        log_warn "shairport-sync lacks PipeWire backend; falling back to pa"
+        backend="pa"
+      fi
+    elif [[ "$backend" == "pa" || "$backend" == "pulseaudio" ]]; then
+      if printf '%s\n' "$help_out" | grep -qE '^\s+pulseaudio\b'; then
+        backend="pulseaudio"
+      else
+        backend="pa"
+      fi
     fi
   fi
 
@@ -327,6 +343,12 @@ general = {
 };
 
 pw = {
+  application_name = "AirPlay Surround";
+  node_name = "AirPlay Surround";
+  sink_target = "${TARGET_SINK}";
+};
+
+pipewire = {
   application_name = "AirPlay Surround";
   node_name = "AirPlay Surround";
   sink_target = "${TARGET_SINK}";

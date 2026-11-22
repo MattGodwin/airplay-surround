@@ -24,7 +24,7 @@ has_pw_backend() {
   command -v shairport-sync >/dev/null 2>&1 || return 1
   local ver
   ver="$(shairport-sync -V 2>&1 || true)"
-  [[ "$ver" == *pw* || "$ver" == *pipewire* ]]
+  [[ "${ver,,}" == *pipewire* || "${ver,,}" == *-pw-* ]]
 }
 
 log_section "Checking NQPTP and Shairport Sync (AirPlay 2)"
