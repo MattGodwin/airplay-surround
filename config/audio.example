@@ -30,12 +30,19 @@ DELAY_FL_MS="0"
 DELAY_FR_MS="0"
 DELAY_RL_MS="0"
 DELAY_RR_MS="0"
+DELAY_FC_MS="0"
 
 # Per-speaker level trim in dB (-12.0 to +6.0)
 TRIM_FL_DB="0.0"
 TRIM_FR_DB="0.0"
 TRIM_RL_DB="0.0"
 TRIM_RR_DB="0.0"
+TRIM_FC_DB="0.0"
+
+# Optional Center Front / Sub (FC, e.g., Soundcore Boom 2) DSP settings
+# Modes: "center_sub" (full-range center + sub shelf), "sub_only" (low-pass sub), "center_only" (vocal center)
+FC_MODE="center_sub"
+FC_CROSSOVER_HZ="130"
 
 # PipeWire 6-stage Biquad Parametric EQ (tuned for IKEA KALLSUP 1.8" 3W mono cube speakers)
 # Presets: kallsup_cinema | kallsup_dialogue | kallsup_music | kallsup_night | kallsup_sub_ready | flat | custom

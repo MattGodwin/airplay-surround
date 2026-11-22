@@ -24,14 +24,15 @@ if [[ "${1:-}" == "--mac" ]]; then
   PW_NODE="$(mac_to_pw_node "$MAC")"
   LABEL="$MAC"
 else
-  CH="${1:?Usage: $0 <FL|FR|RL|RR> | --mac <MAC>}"
+  CH="${1:?Usage: $0 <FL|FR|RL|RR|FC> | --mac <MAC>}"
   CH="${CH^^}"
   case "$CH" in
     FL) FREQ=440; BEEPS=1 ;;
     FR) FREQ=554; BEEPS=2 ;;
     RL) FREQ=659; BEEPS=3 ;;
     RR) FREQ=880; BEEPS=4 ;;
-    *) die "Channel must be FL, FR, RL, or RR" ;;
+    FC) FREQ=165; BEEPS=2 ;;
+    *) die "Channel must be FL, FR, RL, RR, or FC" ;;
   esac
   mac_var="SPEAKER_${CH}_MAC"
   node_var="SPEAKER_${CH}_NODE"

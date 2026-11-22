@@ -87,7 +87,7 @@
               <text id="svg-dim-w" x="180" y="272" text-anchor="middle" class="svg-dim">3.6 m</text>
               <text id="svg-dim-l" x="328" y="150" text-anchor="middle" transform="rotate(-90 328 150)" class="svg-dim">4.2 m</text>
 
-              <!-- 4 Interactive Speaker Nodes -->
+              <!-- 5 Interactive Speaker Nodes (FL, FR, FC, RL, RR) -->
               <g id="svg-speakers"></g>
             </svg>
           </div>
@@ -165,6 +165,51 @@
               <span>0 dB</span>
               <span>+6 dB</span>
             </div>
+          </div>
+        </article>
+
+        <!-- Center Front / Sub (Soundcore Boom 2) -->
+        <article class="card">
+          <div class="card-head">
+            <h2>Center / Sub</h2>
+            <span class="meta-mono" id="fc-status-badge">Optional</span>
+          </div>
+          <div class="segmented" role="group" aria-label="Center speaker role">
+            <button type="button" class="seg-btn active" data-fc-mode="center_sub">Center + Sub</button>
+            <button type="button" class="seg-btn" data-fc-mode="sub_only">Sub Only</button>
+            <button type="button" class="seg-btn" data-fc-mode="center_only">Center Only</button>
+          </div>
+          <div class="two-col mt-12">
+            <div class="slider-field">
+              <div class="field-head">
+                <label for="fc-crossover">Crossover</label>
+                <output id="fc-crossover-val" class="meta-mono">130 Hz</output>
+              </div>
+              <input id="fc-crossover" type="range" min="60" max="200" step="5" value="130" />
+            </div>
+            <div class="slider-field">
+              <div class="field-head">
+                <label for="fc-trim">Level</label>
+                <output id="fc-trim-val" class="meta-mono">0.0 dB</output>
+              </div>
+              <input id="fc-trim" type="range" min="-12" max="6" step="0.5" value="0" />
+            </div>
+          </div>
+        </article>
+
+        <!-- Surround Sound Test Sequence -->
+        <article class="card">
+          <div class="card-head">
+            <h2>Sound Test</h2>
+            <span class="meta-mono" id="demo-time">1:25</span>
+          </div>
+          <div class="demo-progress" aria-hidden="true">
+            <div id="demo-progress-fill" class="demo-progress-fill"></div>
+          </div>
+          <p id="demo-segment" class="help-text">Corner chimes · Front vs Quad · 360° panner · Sync clicks · Stereo upmix</p>
+          <div class="two-col">
+            <button type="button" id="demo-toggle-btn" class="btn primary">Play Sequence</button>
+            <button type="button" class="btn" data-action="test_sweep">Chime Sweep</button>
           </div>
         </article>
 
@@ -377,13 +422,13 @@
             <button type="button" id="bt-scan-btn" class="btn sm primary">Scan (8 s)</button>
           </div>
           <ol class="pair-steps">
-            <li>Put each KALLSUP in pairing mode (hold System ~3 s until red blink, then breathing white) and tap <strong>Scan</strong>.</li>
-            <li>Tap <strong>Connect</strong> on each KALLSUP — it chimes immediately so you hear which box connected.</li>
-            <li>Tap <strong>Beep</strong> anytime to locate a speaker, then tap <strong>FL / FR / RL / RR</strong> to assign or swap its position.</li>
+            <li>Put each KALLSUP or Soundcore Boom 2 into Bluetooth pairing mode and tap <strong>Scan</strong>.</li>
+            <li>Tap <strong>Connect</strong> on each speaker — it chimes immediately so you hear which box connected.</li>
+            <li>Tap <strong>Beep</strong> anytime to locate a speaker, then tap <strong>FL / FR / FC / RL / RR</strong> to assign its position.</li>
           </ol>
 
           <div class="bar-between">
-            <span class="meta-mono" id="bt-found-count">0 KALLSUP found</span>
+            <span class="meta-mono" id="bt-found-count">0 speakers found</span>
             <label class="check-inline">
               <input type="checkbox" id="bt-show-all" />
               All devices

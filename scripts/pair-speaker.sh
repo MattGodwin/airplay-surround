@@ -35,38 +35,54 @@ fi
 if [[ -n "$CH" ]]; then
   CH="${CH^^}"
   case "$CH" in
-    FL|FR|RL|RR) ;;
-    *) die "Channel must be FL, FR, RL, or RR (got: ${CH})" ;;
+    FL|FR|RL|RR|FC) ;;
+    *) die "Channel must be FL, FR, RL, RR, or FC (got: ${CH})" ;;
   esac
 fi
 
-if [[ -z "$MAC" ]]; then
-  log_info "Scanning for KALLSUP speakers for ${SCAN_SECS}s..."
-  bluetoothctl --timeout "$SCAN_SECS" scan on >/dev/null 2>&1 || true
+# Auto-pick hci1 when dual-adapter is active and pairing rear/center speakers (or if device is on hci1)
+if [[ -e /sys/class/bluetooth/hci1 ]]; then
+  if [[ "$CH" == "RL" || "$CH" == "RR" || "$CH" == "FC" ]]; then
+    ADAPTER="hci1"
+  elif [[ -n "$MAC" ]] && busctl introspect org.bluez "/org/bluez/hci1/dev_${MAC^^//:/_}" org.bluez.Device1 >/dev/null 2>&1; then
+    ADAPTER="hci1"
+  elif [[ $CONNECT_ONLY -eq 1 && -n "$MAC" ]] && ! busctl introspect org.bluez "/org/bluez/hci0/dev_${MAC^^//:/_}" org.bluez.Device1 >/dev/null 2>&1; then
+    # Default new speakers to hci1 once hci0 already has 2 speakers
+    ADAPTER="hci1"
+  fi
+fi
+CTRL_MAC="$(bt_adapter_mac "$ADAPTER")"
 
-  EXISTING_MACS="${SPEAKER_FL_MAC:-} ${SPEAKER_FR_MAC:-} ${SPEAKER_RL_MAC:-} ${SPEAKER_RR_MAC:-}"
+if [[ -z "$MAC" ]]; then
+  log_info "Scanning for speakers on ${ADAPTER} for ${SCAN_SECS}s..."
+  if [[ -n "$CTRL_MAC" ]]; then
+    (printf 'select %s\nscan on\n' "$CTRL_MAC"; sleep "$SCAN_SECS"; printf 'scan off\nquit\n') | timeout $((SCAN_SECS + 5)) bluetoothctl >/dev/null 2>&1 || true
+  else
+    bluetoothctl --timeout "$SCAN_SECS" scan on >/dev/null 2>&1 || true
+  fi
+
+  EXISTING_MACS="${SPEAKER_FL_MAC:-} ${SPEAKER_FR_MAC:-} ${SPEAKER_RL_MAC:-} ${SPEAKER_RR_MAC:-} ${SPEAKER_FC_MAC:-}"
   CANDIDATES=()
   while IFS= read -r line; do
     dev_mac="$(awk '{print $2}' <<<"$line")"
     [[ " ${EXISTING_MACS^^} " == *" ${dev_mac^^} "* ]] && continue
     CANDIDATES+=("$line")
-  done < <(bluetoothctl devices | grep -iE 'KALLSUP|IKEA' || true)
+  done < <(bluetoothctl devices | grep -iE 'KALLSUP|IKEA|Soundcore|Boom|Anker' || true)
 
   if [[ ${#CANDIDATES[@]} -eq 0 ]]; then
-    die "No unassigned KALLSUP found. Hold System ~3 s until LED blinks red then breathes white, and retry."
+    die "No unassigned speaker found. Put your KALLSUP or Soundcore Boom 2 into Bluetooth pairing mode and retry."
   fi
   MAC="$(awk '{print $2}' <<<"${CANDIDATES[0]}")"
 fi
 
 MAC="${MAC^^}"
-INFO="$(bluetoothctl info "$MAC" 2>/dev/null || true)"
+INFO="$(bt_device_info "$MAC" "$ADAPTER" 2>/dev/null || true)"
 
-# Ensure speaker is paired AND bonded (interactive piped session guarantees the NoInputNoOutput
-# pairing agent stays registered through the full handshake instead of exiting early).
+# Ensure speaker is paired AND bonded on the selected adapter
 if ! printf '%s\n' "$INFO" | grep -q 'Paired: yes' || ! printf '%s\n' "$INFO" | grep -q 'Bonded: yes'; then
-  log_info "Pairing & bonding ${MAC}..."
-  # Pipe into bluetoothctl so agent stays registered while pair/trust run
+  log_info "Pairing & bonding ${MAC} on ${ADAPTER}..."
   (
+    if [[ -n "$CTRL_MAC" ]]; then printf 'select %s\n' "$CTRL_MAC"; fi
     printf 'agent NoInputNoOutput\n'
     printf 'default-agent\n'
     sleep 1
@@ -75,30 +91,34 @@ if ! printf '%s\n' "$INFO" | grep -q 'Paired: yes' || ! printf '%s\n' "$INFO" | 
     printf 'trust %s\n' "$MAC"
     sleep 1
     printf 'quit\n'
-  ) | timeout 18 bluetoothctl >/dev/null 2>&1 || true
+  ) | timeout 20 bluetoothctl >/dev/null 2>&1 || true
 
-  INFO="$(bluetoothctl info "$MAC" 2>/dev/null || true)"
+  INFO="$(bt_device_info "$MAC" "$ADAPTER" 2>/dev/null || true)"
   if ! printf '%s\n' "$INFO" | grep -q 'Paired: yes'; then
-    die "Could not pair ${MAC}. Hold System until LED breathes white (if double-blinking white, hold Sound 2 s first to exit multi-speaker mode) and try again."
+    die "Could not pair ${MAC} on ${ADAPTER}. Put the speaker in Bluetooth pairing mode and try again."
   fi
 fi
 
-bluetoothctl trust "$MAC" >/dev/null 2>&1 || true
+if [[ -n "$CTRL_MAC" ]]; then
+  (printf 'select %s\ntrust %s\nquit\n' "$CTRL_MAC" "$MAC") | timeout 5 bluetoothctl >/dev/null 2>&1 || true
+else
+  bluetoothctl trust "$MAC" >/dev/null 2>&1 || true
+fi
 
 # Connect if not already connected (retry once after brief pause if BlueZ is finishing service discovery)
 if ! printf '%s\n' "$INFO" | grep -q 'Connected: yes'; then
-  log_info "Connecting ${MAC}..."
-  if ! timeout 15 bluetoothctl connect "$MAC" >/dev/null 2>&1; then
+  log_info "Connecting ${MAC} on ${ADAPTER}..."
+  if ! bt_device_connect "$MAC" "$ADAPTER"; then
     sleep 2
-    if ! timeout 15 bluetoothctl connect "$MAC" >/dev/null 2>&1; then
-      die "Paired ${MAC} but could not connect. Make sure the speaker is powered on (not asleep) and try again."
+    if ! bt_device_connect "$MAC" "$ADAPTER"; then
+      die "Paired ${MAC} on ${ADAPTER} but could not connect. Make sure the speaker is powered on and try again."
     fi
   fi
   sleep 2
 fi
 
 PW_NODE="$(mac_to_pw_node "$MAC")"
-log_info "Connected ${MAC} -> PipeWire node ${PW_NODE}"
+log_info "Connected ${MAC} (${ADAPTER}) -> PipeWire node ${PW_NODE}"
 
 # Save to config/speakers.local if a channel was requested (and deduplicate MAC across slots)
 if [[ $CONNECT_ONLY -eq 0 && -n "$CH" ]]; then
@@ -113,7 +133,7 @@ def set_key(s: str, k: str, v: str) -> str:
     return s + f'\n{k}="{v}"\n'
 
 # Remove this MAC from any other channel slot so one speaker is never duplicated
-for other in ("FL", "FR", "RL", "RR"):
+for other in ("FL", "FR", "RL", "RR", "FC"):
     if other == ch:
         continue
     m = re.search(rf'^SPEAKER_{other}_MAC="([^"]*)"', txt, re.M)
@@ -126,7 +146,7 @@ txt = set_key(txt, f"SPEAKER_{ch}_NODE", node)
 txt = set_key(txt, f"SPEAKER_{ch}_ADAPTER", adapter)
 p.write_text(txt, encoding="utf-8")
 PY
-  log_ok "Assigned ${CH} = ${MAC} (${PW_NODE})"
+  log_ok "Assigned ${CH} = ${MAC} (${PW_NODE} on ${ADAPTER})"
 fi
 
 # Play an unmistakable identification chime directly on THIS speaker so user hears which box it is

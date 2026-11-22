@@ -57,23 +57,25 @@ EQ_BAND_350_DB="${EQ_BAND_350_DB:-1.5}"
 EQ_BAND_1000_DB="${EQ_BAND_1000_DB:--1.0}"
 EQ_BAND_3200_DB="${EQ_BAND_3200_DB:--3.0}"
 EQ_BAND_8000_DB="${EQ_BAND_8000_DB:-1.0}"
+FC_MODE="${FC_MODE:-center_sub}"
+FC_CROSSOVER_HZ="${FC_CROSSOVER_HZ:-130}"
 
-# Determine input sink for Shairport Sync & default PipeWire sink:
-#   filter-chain upmix -> quad_upmix_in (-> quad_eq_in if EQ on -> quad_sink)
-#   psd upmix + EQ on  -> quad_eq_in -> quad_sink
-#   psd upmix + EQ off -> quad_sink
-EQ_TARGET_DOWNSTREAM="quad_sink"
-UPMIX_TARGET_DOWNSTREAM="quad_sink"
-if [[ "$EQ_ENABLED" == "1" ]]; then
-  UPMIX_TARGET_DOWNSTREAM="quad_eq_in"
-fi
-
+# Master input sink for AirPlay, demos, and system default:
+#   filter-chain upmix -> quad_upmix_in -> quad_sink
+#   psd upmix          -> quad_sink
+# quad_sink holds Master Volume + Mute and feeds:
+#   (1) KALLSUP 4ch EQ + HPF -> quad_kalls_sink -> 4x KALLSUP loopbacks (FL/FR/RL/RR)
+#   (2) Optional Center/Sub (FC, e.g. Soundcore Boom 2) -> tapped BEFORE KALLSUP HPF -> quad_fc_bus -> quad_loopback_fc
 if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
   TARGET_SINK="quad_upmix_in"
-elif [[ "$EQ_ENABLED" == "1" ]]; then
-  TARGET_SINK="quad_eq_in"
 else
   TARGET_SINK="quad_sink"
+fi
+
+if [[ "$EQ_ENABLED" == "1" ]]; then
+  KALLS_LOOPBACK_SOURCE="quad_kalls_sink"
+else
+  KALLS_LOOPBACK_SOURCE="quad_sink"
 fi
 
 ms_to_sec() {
@@ -104,7 +106,10 @@ EOF
         "${pw_dir}/25-airplay-surround-eq.conf" \
         "${pw_dir}/30-airplay-surround-upmix-fc.conf"
 
-  # 2. Persistent 4.0 quad_sink in pipewire.conf.d (stays alive across EQ/delay/speaker reloads)
+  # 2. Persistent null buses in pipewire.conf.d (stay alive across EQ/delay/speaker reloads):
+  #    - quad_sink:       4.0 master input sink (Master Volume + Mute for all speakers)
+  #    - quad_kalls_sink: 4.0 post-EQ satellite bus for the 4x KALLSUP cubes
+  #    - quad_fc_bus:     1.0 mono bus for optional Center Front / Sub (e.g. Soundcore Boom 2)
   cat > "${pw_dir}/20-airplay-surround-sink.conf" <<'EOF'
 # Managed by airplay-surround (scripts/apply-audio.sh)
 context.objects = [
@@ -126,10 +131,46 @@ context.objects = [
       }
     }
   }
+  {
+    factory = adapter
+    args = {
+      factory.name            = support.null-audio-sink
+      node.name               = "quad_kalls_sink"
+      node.description        = "Surround Satellites Bus"
+      media.class             = Audio/Sink
+      object.linger           = true
+      audio.channels          = 4
+      audio.position          = [ FL FR RL RR ]
+      monitor.channel-volumes = true
+      adapter.auto-port-config = {
+        mode     = dsp
+        monitor  = true
+        position = preserve
+      }
+    }
+  }
+  {
+    factory = adapter
+    args = {
+      factory.name            = support.null-audio-sink
+      node.name               = "quad_fc_bus"
+      node.description        = "Surround Center/Sub Bus"
+      media.class             = Audio/Sink
+      object.linger           = true
+      audio.channels          = 1
+      audio.position          = [ MONO ]
+      monitor.channel-volumes = true
+      adapter.auto-port-config = {
+        mode     = dsp
+        monitor  = true
+        position = preserve
+      }
+    }
+  }
 ]
 EOF
 
-  # 3. EQ, optional L-R filter-chain upmix, and 4 non-fallback mono loopbacks in filter-chain.conf.d
+  # 3. EQ, optional L-R upmix, optional Center/Sub (FC) DSP, and speaker loopbacks in filter-chain.conf.d
   # Runs inside PipeWire's official filter-chain.service so updating EQ/delays/speakers NEVER drops BT!
   {
     cat <<'EOF'
@@ -137,7 +178,7 @@ EOF
 context.modules = [
 EOF
 
-    # 3a. 6-Stage Biquad Parametric EQ (auto-cloned across FL FR RL RR by PipeWire)
+    # 3a. 6-Stage Biquad Parametric EQ for the 4 KALLSUP satellites (taps quad_sink -> quad_kalls_sink)
     if [[ "$EQ_ENABLED" == "1" ]]; then
       local hpf_freq="$EQ_HPF_HZ"
       if [[ "$EQ_HPF_ENABLED" != "1" ]]; then
@@ -147,8 +188,8 @@ EOF
   {
     name = libpipewire-module-filter-chain
     args = {
-      node.description = "Surround EQ"
-      media.name       = "Surround EQ"
+      node.description = "Surround Satellite EQ"
+      media.name       = "Surround Satellite EQ"
       audio.channels   = 4
       audio.position   = [ FL FR RL RR ]
       filter.graph = {
@@ -206,14 +247,18 @@ EOF
         ]
       }
       capture.props = {
-        node.name      = "quad_eq_in"
-        media.class    = Audio/Sink
-        audio.channels = 4
-        audio.position = [ FL FR RL RR ]
+        node.name           = "quad_eq_in"
+        node.group          = "quad_core"
+        target.object       = "quad_sink"
+        stream.capture.sink = true
+        stream.dont-remix   = true
+        audio.channels      = 4
+        audio.position      = [ FL FR RL RR ]
       }
       playback.props = {
         node.name          = "quad_eq_out"
-        target.object      = "${EQ_TARGET_DOWNSTREAM}"
+        node.group         = "quad_core"
+        target.object      = "quad_kalls_sink"
         node.passive       = true
         node.dont-fallback = true
         stream.dont-remix  = true
@@ -225,7 +270,7 @@ EOF
 EOF
     fi
 
-    # 3b. Optional Filter-Chain L-R Upmixer
+    # 3b. Optional Filter-Chain L-R Upmixer (feeds quad_sink)
     if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
       local rear_delay_sec
       rear_delay_sec="$(ms_to_sec "$UPMIX_REAR_DELAY_MS")"
@@ -263,7 +308,7 @@ EOF
       }
       playback.props = {
         node.name          = "quad_upmix_out"
-        target.object      = "${UPMIX_TARGET_DOWNSTREAM}"
+        target.object      = "quad_sink"
         node.passive       = true
         node.dont-fallback = true
         stream.dont-remix  = true
@@ -275,8 +320,98 @@ EOF
 EOF
     fi
 
-    # 3c. 4 Non-Fallback Mono Loopbacks (one per configured KALLSUP speaker)
-    for ch in FL FR RL RR; do
+    # 3c. Optional Center Front / Sub (FC, e.g. Soundcore Boom 2) DSP — taps quad_sink FL+FR BEFORE KALLSUP HPF!
+    if [[ -n "${SPEAKER_FC_MAC:-}" || -n "${SPEAKER_FC_NODE:-}" ]]; then
+      local fc_nodes=""
+      local fc_links=""
+      local fc_out="fc_stage2:Out"
+      case "$FC_MODE" in
+        sub_only)
+          fc_nodes=$(cat <<EOF
+          { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = 0.5 "Gain 2" = 0.5 } }
+          { type = builtin name = fc_subhp  label = bq_highpass control = { "Freq" = 32.0 "Q" = 0.707 } }
+          { type = builtin name = fc_lp1    label = bq_lowpass  control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 } }
+          { type = builtin name = fc_stage2 label = bq_lowpass  control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 } }
+EOF
+)
+          fc_links=$(cat <<'EOF'
+          { output = "fc_sum:Out"   input = "fc_subhp:In" }
+          { output = "fc_subhp:Out" input = "fc_lp1:In" }
+          { output = "fc_lp1:Out"   input = "fc_stage2:In" }
+EOF
+)
+          ;;
+        center_only)
+          fc_nodes=$(cat <<'EOF'
+          { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = 0.5 "Gain 2" = 0.5 } }
+          { type = builtin name = fc_hp     label = bq_highpass control = { "Freq" = 100.0 "Q" = 0.707 } }
+          { type = builtin name = fc_stage2 label = bq_lowpass  control = { "Freq" = 6500.0 "Q" = 0.707 } }
+EOF
+)
+          fc_links=$(cat <<'EOF'
+          { output = "fc_sum:Out" input = "fc_hp:In" }
+          { output = "fc_hp:Out"  input = "fc_stage2:In" }
+EOF
+)
+          ;;
+        *)
+          # center_sub (default): full-range center vocals + gentle sub-bass shelf below crossover
+          fc_nodes=$(cat <<EOF
+          { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = 0.5 "Gain 2" = 0.5 } }
+          { type = builtin name = fc_subhp  label = bq_highpass control = { "Freq" = 32.0 "Q" = 0.707 } }
+          { type = builtin name = fc_stage2 label = bq_lowshelf control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 "Gain" = 3.5 } }
+EOF
+)
+          fc_links=$(cat <<'EOF'
+          { output = "fc_sum:Out"   input = "fc_subhp:In" }
+          { output = "fc_subhp:Out" input = "fc_stage2:In" }
+EOF
+)
+          ;;
+      esac
+
+      cat <<EOF
+  {
+    name = libpipewire-module-filter-chain
+    args = {
+      node.description = "Surround Center/Sub DSP"
+      media.name       = "Surround Center/Sub DSP"
+      filter.graph = {
+        nodes = [
+${fc_nodes}
+        ]
+        links = [
+${fc_links}
+        ]
+        inputs  = [ "fc_sum:In 1" "fc_sum:In 2" ]
+        outputs = [ "${fc_out}" ]
+      }
+      capture.props = {
+        node.name           = "quad_fc_in"
+        node.group          = "quad_core"
+        target.object       = "quad_sink"
+        stream.capture.sink = true
+        stream.dont-remix   = true
+        audio.channels      = 2
+        audio.position      = [ FL FR ]
+      }
+      playback.props = {
+        node.name          = "quad_fc_out"
+        node.group         = "quad_core"
+        target.object      = "quad_fc_bus"
+        node.passive       = true
+        node.dont-fallback = true
+        stream.dont-remix  = true
+        audio.channels     = 1
+        audio.position     = [ MONO ]
+      }
+    }
+  }
+EOF
+    fi
+
+    # 3d. Non-Fallback Mono Loopbacks (4 KALLSUPs + optional FC Center/Sub speaker)
+    for ch in FL FR RL RR FC; do
       local ch_lc="${ch,,}"
       local mac_var="SPEAKER_${ch}_MAC"
       local node_var="SPEAKER_${ch}_NODE"
@@ -296,6 +431,13 @@ EOF
         delay_line="target.delay.sec = $(ms_to_sec "$delay_ms")"
       fi
 
+      local cap_target="${KALLS_LOOPBACK_SOURCE}"
+      local cap_pos="${ch}"
+      if [[ "$ch" == "FC" ]]; then
+        cap_target="quad_fc_bus"
+        cap_pos="MONO"
+      fi
+
       cat <<EOF
   {
     name = libpipewire-module-loopback
@@ -305,10 +447,10 @@ EOF
       capture.props = {
         node.name           = "quad_loopback_${ch_lc}.in"
         node.group          = "quad_core"
-        target.object       = "quad_sink"
+        target.object       = "${cap_target}"
         stream.capture.sink = true
         stream.dont-remix   = true
-        audio.position      = [ ${ch} ]
+        audio.position      = [ ${cap_pos} ]
       }
       playback.props = {
         node.name          = "quad_loopback_${ch_lc}.out"
@@ -464,7 +606,7 @@ apply_live() {
     rear_db="$(rear_preset_db "$REAR_PRESET")"
   fi
 
-  for ch in FL FR RL RR; do
+  for ch in FL FR RL RR FC; do
     local ch_lc="${ch,,}"
     local trim_var="TRIM_${ch}_DB"
     local trim_db="${!trim_var:-0.0}"
@@ -489,14 +631,16 @@ if [[ $DO_RENDER_PW -eq 1 ]]; then
 fi
 
 if [[ $DO_RESTART_PW -eq 1 ]]; then
-  # Only restart core pipewire/wireplumber if quad_sink does not exist yet;
+  # Only restart core pipewire/wireplumber if persistent null buses do not exist yet;
   # otherwise restart filter-chain.service alone so Bluetooth connections NEVER drop!
-  if find_pw_node_id "quad_sink" >/dev/null 2>&1; then
-    log_info "Reloading PipeWire filter-chain (EQ & speaker loopbacks — keeping Bluetooth connected)..."
+  if find_pw_node_id "quad_sink" >/dev/null 2>&1 \
+     && find_pw_node_id "quad_kalls_sink" >/dev/null 2>&1 \
+     && find_pw_node_id "quad_fc_bus" >/dev/null 2>&1; then
+    log_info "Reloading PipeWire filter-chain (EQ, Center/Sub DSP & speaker loopbacks — keeping Bluetooth connected)..."
     systemctl --user enable --now filter-chain.service >/dev/null 2>&1 || true
     systemctl --user restart filter-chain.service
   else
-    log_info "Restarting PipeWire, WirePlumber, and filter-chain..."
+    log_info "Restarting PipeWire, WirePlumber, and filter-chain to create persistent audio buses..."
     systemctl --user restart pipewire pipewire-pulse wireplumber
     systemctl --user enable --now filter-chain.service >/dev/null 2>&1 || true
     systemctl --user restart filter-chain.service

@@ -1,14 +1,16 @@
 (() => {
-  const CHANNELS = ["FL", "FR", "RL", "RR"];
+  const CHANNELS = ["FL", "FR", "FC", "RL", "RR"];
   const CHANNEL_LABELS = {
     FL: "Front Left",
     FR: "Front Right",
+    FC: "Center / Sub",
     RL: "Rear Left",
     RR: "Rear Right",
   };
   const SPEAKER_COORDS = {
     FL: { x: 68, y: 78, group: "front" },
     FR: { x: 292, y: 78, group: "front" },
+    FC: { x: 180, y: 68, group: "center" },
     RL: { x: 68, y: 222, group: "rear" },
     RR: { x: 292, y: 222, group: "rear" },
   };
@@ -25,6 +27,69 @@
   let eqDirty = false;
   let tuningInitialized = false;
   let eqBandsInitialized = false;
+  let demoState = { running: false, elapsed_s: 0, duration_s: 85, segment: "" };
+  let demoTickTimer = null;
+
+  const DEMO_SEGMENTS = [
+    [0, 10, "Corner chimes"],
+    [10, 26, "Front vs Quad"],
+    [26, 46, "360° panner"],
+    [46, 53, "Sync clicks"],
+    [53, 85, "Stereo upmix"],
+  ];
+
+  function fmtMmSs(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${r < 10 ? "0" : ""}${r}`;
+  }
+
+  function renderDemo() {
+    const btn = $("demo-toggle-btn");
+    const timeEl = $("demo-time");
+    const segEl = $("demo-segment");
+    const fillEl = $("demo-progress-fill");
+    if (!btn || !timeEl || !segEl || !fillEl) return;
+
+    const dur = demoState.duration_s || 85;
+    if (demoState.running) {
+      const el = Math.min(dur, Math.max(0, demoState.elapsed_s || 0));
+      let seg = demoState.segment || "Playing";
+      for (const [s0, s1, label] of DEMO_SEGMENTS) {
+        if (el >= s0 && el < s1) { seg = label; break; }
+      }
+      timeEl.textContent = `${fmtMmSs(el)} / ${fmtMmSs(dur)}`;
+      timeEl.classList.add("accent-text");
+      segEl.textContent = `Playing: ${seg}`;
+      fillEl.style.width = `${((el / dur) * 100).toFixed(1)}%`;
+      btn.textContent = "Stop Sequence";
+      btn.classList.remove("primary");
+      btn.classList.add("danger");
+    } else {
+      timeEl.textContent = fmtMmSs(dur);
+      timeEl.classList.remove("accent-text");
+      segEl.textContent = "Corner chimes · Front vs Quad · 360° panner · Sync clicks · Stereo upmix";
+      fillEl.style.width = "0%";
+      btn.textContent = "Play Sequence";
+      btn.classList.remove("danger");
+      btn.classList.add("primary");
+    }
+  }
+
+  function syncDemoTicker() {
+    clearInterval(demoTickTimer);
+    if (!demoState.running) return;
+    demoTickTimer = setInterval(() => {
+      if (!demoState.running) { clearInterval(demoTickTimer); return; }
+      demoState.elapsed_s = Math.min(demoState.duration_s || 85, (demoState.elapsed_s || 0) + 1);
+      if (demoState.elapsed_s >= (demoState.duration_s || 85)) {
+        demoState.running = false;
+        clearInterval(demoTickTimer);
+      }
+      renderDemo();
+    }, 1000);
+  }
 
   const $ = (id) => document.getElementById(id);
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -90,6 +155,7 @@
     const pos = {
       FL: [0.35, 0.45],
       FR: [w - 0.35, 0.45],
+      FC: [w / 2, 0.40],
       RL: [0.35, l - 0.45],
       RR: [w - 0.35, l - 0.45],
     }[ch];
@@ -161,16 +227,26 @@
         transform: `translate(${c.x}, ${c.y})`,
       });
 
-      grp.appendChild(elSvg("rect", { x: -20, y: -18, width: 40, height: 36, rx: 8, class: "svg-spk-cube" }));
-      grp.appendChild(elSvg("text", { x: 0, y: -2, "text-anchor": "middle", class: "svg-spk-label" }, ch));
-      grp.appendChild(elSvg("text", { x: 0, y: 11, "text-anchor": "middle", class: "svg-spk-val" }, `${trim >= 0 ? "+" : ""}${trim.toFixed(1)}`));
+      const isCenter = c.group === "center";
+      const boxW = isCenter ? 52 : 40;
+      const boxH = isCenter ? 28 : 36;
+      grp.appendChild(elSvg("rect", {
+        x: (-boxW / 2).toFixed(0),
+        y: (-boxH / 2).toFixed(0),
+        width: boxW,
+        height: boxH,
+        rx: 8,
+        class: "svg-spk-cube",
+      }));
+      grp.appendChild(elSvg("text", { x: 0, y: isCenter ? -1 : -2, "text-anchor": "middle", class: "svg-spk-label" }, ch));
+      grp.appendChild(elSvg("text", { x: 0, y: isCenter ? 9 : 11, "text-anchor": "middle", class: "svg-spk-val" }, `${trim >= 0 ? "+" : ""}${trim.toFixed(1)}`));
 
       // Subtle corner connection dot
       const dotColor = sp.connected ? "#4ade80" : (sp.configured ? "#f87171" : "#5c6678");
-      grp.appendChild(elSvg("circle", { cx: 14, cy: -12, r: 2.8, fill: dotColor }));
+      grp.appendChild(elSvg("circle", { cx: isCenter ? 20 : 14, cy: isCenter ? -8 : -12, r: 2.8, fill: dotColor }));
 
       // Clean uniform pill label outside cube
-      const badgeY = isRear ? 32 : -26;
+      const badgeY = isRear ? 32 : (isCenter ? 25 : -26);
       const parts = [];
       if (delay > 0) parts.push(`${delay}ms`);
       if (sp.battery != null) parts.push(`${sp.battery}%`);
@@ -422,17 +498,20 @@
   function renderSpeakersGrid(speakers) {
     const grid = $("speaker-grid");
     let connectedCount = 0;
+    let totalSlots = 4;
+    if (speakers.FC && speakers.FC.configured) totalSlots = 5;
     grid.innerHTML = "";
 
     CHANNELS.forEach((ch) => {
       const sp = speakers[ch] || {};
       if (sp.connected) connectedCount++;
       const tile = document.createElement("div");
-      tile.className = `spk-tile ${sp.connected ? "connected" : ""}`;
-      const label = !sp.configured ? "Unpaired" : sp.connected ? (sp.battery != null ? `${sp.battery}%` : "Connected") : "Offline";
+      tile.className = `spk-tile ${sp.connected ? "connected" : ""} ${ch === "FC" ? "span-full" : ""}`;
+      const label = !sp.configured ? (ch === "FC" ? "Optional" : "Unpaired") : sp.connected ? (sp.battery != null ? `${sp.battery}%` : "Connected") : "Offline";
+      const displayName = ch === "FC" ? "FC · Center / Sub" : ch;
       tile.innerHTML = `
         <div class="spk-top">
-          <span class="spk-name">${ch}</span>
+          <span class="spk-name">${displayName}</span>
           <span class="spk-state"><i></i>${label}</span>
         </div>
         <div class="spk-actions">
@@ -453,7 +532,7 @@
       });
     });
 
-    $("speaker-count").textContent = `${connectedCount}/4 connected`;
+    $("speaker-count").textContent = `${connectedCount}/${totalSlots} connected`;
   }
 
   async function beepChannel(ch, btn) {
@@ -536,12 +615,12 @@
     const filtered = showAll ? lastScanDevices : lastScanDevices.filter((d) => d.is_kallsup || d.assigned_channel);
     const kCount = lastScanDevices.filter((d) => d.is_kallsup).length;
     if ($("bt-found-count")) {
-      $("bt-found-count").textContent = `${kCount} KALLSUP found`;
+      $("bt-found-count").textContent = `${kCount} speaker${kCount === 1 ? "" : "s"} found`;
     }
 
     if (filtered.length === 0) {
       root.innerHTML = `<p class="help-text">${
-        lastScanDevices.length > 0 ? "No KALLSUP devices found. Enable 'All devices' or re-scan." : "Tap Scan while your KALLSUP speakers are breathing white."
+        lastScanDevices.length > 0 ? "No KALLSUP or Soundcore devices found. Enable 'All devices' or re-scan." : "Tap Scan while your speakers are in pairing mode."
       }</p>`;
       return;
     }
@@ -682,6 +761,27 @@
       $("rear-gain-val").textContent = `${s.rear_gain_db >= 0 ? "+" : ""}${Number(s.rear_gain_db).toFixed(1)} dB`;
     }
 
+    // Center / Sub (FC) card state
+    const fcSpk = (data.speakers || {}).FC || {};
+    const fcBadge = $("fc-status-badge");
+    if (fcBadge) {
+      fcBadge.textContent = fcSpk.connected ? "Connected" : (fcSpk.configured ? "Offline" : "Unpaired");
+      fcBadge.classList.toggle("accent-text", Boolean(fcSpk.connected));
+    }
+    document.querySelectorAll("[data-fc-mode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.fcMode === (s.fc_mode || "center_sub"));
+    });
+    if ($("fc-crossover") && document.activeElement !== $("fc-crossover")) {
+      const fchz = s.fc_crossover_hz || 130;
+      $("fc-crossover").value = fchz;
+      $("fc-crossover-val").textContent = `${fchz} Hz`;
+    }
+    if ($("fc-trim") && document.activeElement !== $("fc-trim")) {
+      const ft = Number((s.speakers && s.speakers.FC && s.speakers.FC.trim_db) || 0);
+      $("fc-trim").value = ft;
+      $("fc-trim-val").textContent = `${ft >= 0 ? "+" : ""}${ft.toFixed(1)} dB`;
+    }
+
     if (s.room) {
       if (document.activeElement !== $("room-width")) {
         $("room-width").value = s.room.width_m;
@@ -739,6 +839,11 @@
     }
 
     renderSpeakersGrid(data.speakers || {});
+    if (data.demo) {
+      demoState = { ...demoState, ...data.demo };
+      renderDemo();
+      syncDemoTicker();
+    }
     if (Array.isArray(data.bluetooth_devices)) {
       lastScanDevices = data.bluetooth_devices;
       renderScanResults();
@@ -1005,6 +1110,49 @@
       } finally {
         btn.disabled = false;
         btn.textContent = "Scan (8 s)";
+      }
+    });
+
+    document.querySelectorAll("[data-fc-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        saveSettings({ fc_mode: btn.dataset.fcMode }, `Center / Sub: ${btn.textContent}`);
+      });
+    });
+    if ($("fc-crossover")) {
+      $("fc-crossover").addEventListener("input", (e) => {
+        $("fc-crossover-val").textContent = `${e.target.value} Hz`;
+      });
+      $("fc-crossover").addEventListener("change", (e) => {
+        saveSettings({ fc_crossover_hz: Number(e.target.value) }, `Crossover: ${e.target.value} Hz`);
+      });
+    }
+    if ($("fc-trim")) {
+      $("fc-trim").addEventListener("input", (e) => {
+        const val = Number(e.target.value);
+        $("fc-trim-val").textContent = `${val >= 0 ? "+" : ""}${val.toFixed(1)} dB`;
+        if (state?.speakers?.FC) state.speakers.FC.trim_db = val;
+        renderRoomViz();
+        debounce("fc-trim", () => saveSettings({ speakers: { FC: { trim_db: val } } }), 160);
+      });
+    }
+
+    $("demo-toggle-btn").addEventListener("click", async () => {
+      const btn = $("demo-toggle-btn");
+      const wantStop = Boolean(demoState.running);
+      btn.disabled = true;
+      try {
+        const res = await api("/api/action", {
+          method: "POST",
+          body: JSON.stringify({ action: wantStop ? "demo_stop" : "demo_start" }),
+        });
+        demoState = res.demo || { running: !wantStop, elapsed_s: 0, duration_s: 85, segment: "Corner chimes" };
+        renderDemo();
+        syncDemoTicker();
+        showToast(wantStop ? "Sound test stopped" : "Playing surround test (1:25)");
+      } catch (err) {
+        showToast(`Failed: ${err.message}`);
+      } finally {
+        btn.disabled = false;
       }
     });
 

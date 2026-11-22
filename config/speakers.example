@@ -22,5 +22,10 @@ SPEAKER_RR_MAC=""
 SPEAKER_RR_NODE=""
 SPEAKER_RR_ADAPTER="hci0"
 
-# Set to "1" if a second Bluetooth USB adapter (e.g. Realtek RTL8761B / TP-Link UB500) is in use
+# Optional Center Front / Sub speaker (e.g., Soundcore Boom 2)
+SPEAKER_FC_MAC=""
+SPEAKER_FC_NODE=""
+SPEAKER_FC_ADAPTER="hci1"
+
+# Set to "1" if a second Bluetooth USB adapter (e.g. ASUS USB-BT400 / Realtek RTL8761B) is in use
 DUAL_ADAPTER="0"

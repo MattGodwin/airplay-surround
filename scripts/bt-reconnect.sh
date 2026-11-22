@@ -14,7 +14,7 @@ exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
 
 RECONNECTED=0
-for ch in FL FR RL RR; do
+for ch in FL FR RL RR FC; do
   mac_var="SPEAKER_${ch}_MAC"
   adp_var="SPEAKER_${ch}_ADAPTER"
   mac="${!mac_var:-}"

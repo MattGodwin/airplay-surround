@@ -296,6 +296,38 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(res["ok"])
 
+        # Surround demo start & stop actions
+        code, res, _ = self._req("/api/action", method="POST", body={"action": "demo_start"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertTrue(any("surround-demo.py" in " ".join(c) and "--play" in c for c in self.commands))
+
+        code, res, _ = self._req("/api/action", method="POST", body={"action": "demo_stop"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertTrue(any("surround-demo.py" in " ".join(c) and "--stop" in c for c in self.commands))
+
+        # Center Front / Sub (FC - Soundcore Boom 2) settings & assignment
+        code, res, _ = self._req(
+            "/api/settings",
+            method="POST",
+            body={"fc_mode": "sub_only", "fc_crossover_hz": 120, "speakers": {"FC": {"trim_db": 2.0, "delay_ms": 15}}},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res["settings"]["fc_mode"], "sub_only")
+        self.assertEqual(res["settings"]["fc_crossover_hz"], 120)
+        self.assertEqual(res["settings"]["speakers"]["FC"]["trim_db"], 2.0)
+        self.assertEqual(res["settings"]["speakers"]["FC"]["delay_ms"], 15)
+
+        code, res, _ = self._req(
+            "/api/bluetooth/assign",
+            method="POST",
+            body={"mac": "AA:BB:CC:DD:EE:09", "channel": "FC"},
+        )
+        self.assertEqual(code, 200)
+        saved = parse_shell_kv(self.tmp / "config" / "speakers.local")
+        self.assertEqual(saved["SPEAKER_FC_MAC"], "AA:BB:CC:DD:EE:09")
+
 
 if __name__ == "__main__":
     unittest.main()

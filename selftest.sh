@@ -108,12 +108,14 @@ if command -v pw-dump >/dev/null 2>&1; then
     fail "PipeWire virtual sink quad_sink is missing"
   fi
 
-  for ch in FL FR RL RR; do
+  for ch in FL FR RL RR FC; do
     ch_lc="${ch,,}"
     mac_var="SPEAKER_${ch}_MAC"
     mac="${!mac_var:-}"
     if [[ -z "$mac" ]]; then
-      warn "Speaker ${ch} not yet configured in config/speakers.local"
+      if [[ "$ch" != "FC" ]]; then
+        warn "Speaker ${ch} not yet configured in config/speakers.local"
+      fi
       continue
     fi
 

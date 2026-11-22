@@ -9,16 +9,28 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
+import json
 import os
 import pathlib
 import re
 import secrets
 import socket
 import subprocess
+import sys
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CHANNELS = ("FL", "FR", "RL", "RR")
+CHANNELS = ("FL", "FR", "FC", "RL", "RR")
+FC_MODES = ("center_sub", "sub_only", "center_only")
+DEMO_DURATION_S = 85
+DEMO_SEGMENTS = [
+    (0, 10, "Corner chimes"),
+    (10, 26, "Front vs Quad"),
+    (26, 46, "360° panner"),
+    (46, 53, "Sync clicks"),
+    (53, 85, "Stereo upmix"),
+]
 REAR_PRESETS = ("quiet", "medium", "loud", "custom")
 REAR_PRESET_DB = {"quiet": -6.0, "medium": 0.0, "loud": 4.0}
 UPMIX_MODES = ("psd", "filter-chain")
@@ -252,6 +264,7 @@ class SurroundBackend:
     ) -> None:
         self.repo_dir = repo_dir
         self.config_dir = repo_dir / "config"
+        self._is_default_runner = runner is None
         self.runner: CommandRunner = runner or default_command_runner
         if runtime_dir is not None:
             self.runtime_dir = runtime_dir
@@ -287,6 +300,8 @@ class SurroundBackend:
             "lipsync_offset_ms": int(float(cfg.get("LIPSYNC_OFFSET_MS", "-200"))),
             "upmix_mode": cfg.get("UPMIX_MODE", "psd"),
             "upmix_rear_delay_ms": int(float(cfg.get("UPMIX_REAR_DELAY_MS", "15"))),
+            "fc_mode": cfg.get("FC_MODE", "center_sub"),
+            "fc_crossover_hz": int(float(cfg.get("FC_CROSSOVER_HZ", "130"))),
             "stability_profile": cfg.get("STABILITY_PROFILE", "balanced"),
             "eq": {
                 "enabled": cfg.get("EQ_ENABLED", "1") == "1",
@@ -378,12 +393,40 @@ class SurroundBackend:
             "service_active": service_active,
         }
 
+    def get_demo_status(self) -> Dict[str, Any]:
+        state_file = self.runtime_dir / "demo.json"
+        if state_file.is_file():
+            try:
+                data = json.loads(state_file.read_text(encoding="utf-8"))
+                pid = int(data.get("pid", 0))
+                started = float(data.get("started_at", 0))
+                dur = int(data.get("duration_s", DEMO_DURATION_S))
+                alive = False
+                if pid > 1:
+                    try:
+                        os.kill(pid, 0)
+                        alive = True
+                    except OSError:
+                        alive = False
+                if alive:
+                    elapsed = max(0, min(dur, int(time.time() - started)))
+                    seg = DEMO_SEGMENTS[-1][2]
+                    for s0, s1, label in DEMO_SEGMENTS:
+                        if s0 <= elapsed < s1:
+                            seg = label
+                            break
+                    return {"running": True, "elapsed_s": elapsed, "duration_s": dur, "segment": seg}
+            except Exception:
+                pass
+        return {"running": False, "elapsed_s": 0, "duration_s": DEMO_DURATION_S, "segment": ""}
+
     def get_status(self) -> Dict[str, Any]:
         settings = self.get_audio_settings()
         return {
             "ok": True,
             "hostname": socket.gethostname(),
             "airplay": self.get_airplay_playing(),
+            "demo": self.get_demo_status(),
             "speakers": self.get_speaker_status(),
             "bluetooth_devices": self.list_bluetooth_devices(),
             "settings": settings,
@@ -456,6 +499,20 @@ class SurroundBackend:
             if not (0 <= rdel <= 40):
                 raise ValueError("upmix_rear_delay_ms must be between 0 and 40")
             updates["UPMIX_REAR_DELAY_MS"] = str(rdel)
+            need_pw_restart = True
+
+        if "fc_mode" in payload:
+            fcm = str(payload["fc_mode"]).strip().lower()
+            if fcm not in FC_MODES:
+                raise ValueError(f"fc_mode must be one of {FC_MODES}")
+            updates["FC_MODE"] = fcm
+            need_pw_restart = True
+
+        if "fc_crossover_hz" in payload:
+            fchz = int(round(float(payload["fc_crossover_hz"])))
+            if not (60 <= fchz <= 200):
+                raise ValueError("fc_crossover_hz must be between 60 and 200")
+            updates["FC_CROSSOVER_HZ"] = str(fchz)
             need_pw_restart = True
 
         if "stability_profile" in payload:
@@ -601,49 +658,89 @@ class SurroundBackend:
                 rc, out, err = self.runner([str(self.repo_dir / "scripts" / "identify-speaker.sh"), ch])
                 outputs.append(f"{ch}: {'ok' if rc == 0 else (err or out).strip()}")
             return {"ok": True, "action": action, "output": "; ".join(outputs)}
+        if action == "demo_start":
+            demo_script = str(self.repo_dir / "scripts" / "surround-demo.py")
+            if self._is_default_runner:
+                subprocess.Popen(
+                    [sys.executable, demo_script, "--play"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                return {"ok": True, "action": action, "demo": {"running": True, "elapsed_s": 0, "duration_s": DEMO_DURATION_S, "segment": DEMO_SEGMENTS[0][2]}}
+            rc, out, err = self.runner([sys.executable, demo_script, "--play"])
+            return {"ok": rc == 0, "action": action, "output": (out + err).strip(), "demo": self.get_demo_status()}
+        if action == "demo_stop":
+            demo_script = str(self.repo_dir / "scripts" / "surround-demo.py")
+            rc, out, err = self.runner([sys.executable, demo_script, "--stop"])
+            return {"ok": rc == 0, "action": action, "output": (out + err).strip(), "demo": {"running": False, "elapsed_s": 0, "duration_s": DEMO_DURATION_S, "segment": ""}}
         if action == "reboot":
             rc, out, err = self.runner(["sudo", "-n", "shutdown", "-r", "+0", "Reboot requested from AirPlay Surround Web UI"])
             return {"ok": rc == 0, "action": action, "output": (out + err).strip()}
         raise ValueError(f"Unknown action: {action}")
 
     def list_bluetooth_devices(self) -> List[Dict[str, Any]]:
-        """List currently known BlueZ devices with live paired/connected state and slot assignment."""
-        rc, out, _ = self.runner(["bluetoothctl", "devices"])
-        if rc != 0:
-            return []
-
+        """List currently known BlueZ devices across hci0 & hci1 with live paired/connected state."""
         sp_cfg = self._read_config("speakers")
         assigned = {
             sp_cfg.get(f"SPEAKER_{ch}_MAC", "").strip().upper(): ch
             for ch in CHANNELS
             if sp_cfg.get(f"SPEAKER_{ch}_MAC", "").strip()
         }
+        assigned_adapter = {
+            sp_cfg.get(f"SPEAKER_{ch}_MAC", "").strip().upper(): (sp_cfg.get(f"SPEAKER_{ch}_ADAPTER", "hci0").strip() or "hci0")
+            for ch in CHANNELS
+            if sp_cfg.get(f"SPEAKER_{ch}_MAC", "").strip()
+        }
+
+        raw_entries: List[Tuple[str, str, str]] = []  # (mac, name, adapter)
+        # Prefer D-Bus tree so BOTH hci0 and hci1 devices are discovered accurately
+        trc, tout, _ = self.runner(["busctl", "tree", "--list", "org.bluez"])
+        if trc == 0 and "/org/bluez/hci" in tout:
+            for line in tout.splitlines():
+                m = re.match(r"^(/org/bluez/(hci\d+)/dev_([0-9A-F_]{17}))$", line.strip())
+                if not m:
+                    continue
+                obj, adapter, mac_under = m.group(1), m.group(2), m.group(3)
+                mac = mac_under.replace("_", ":")
+                nrc, nout, _ = self.runner(["busctl", "get-property", "org.bluez", obj, "org.bluez.Device1", "Alias"])
+                name = mac
+                if nrc == 0:
+                    nm = re.search(r'"(.*)"', nout)
+                    if nm and nm.group(1).strip():
+                        name = nm.group(1).strip()
+                raw_entries.append((mac, name, adapter))
+        else:
+            rc, out, _ = self.runner(["bluetoothctl", "devices"])
+            if rc != 0:
+                return []
+            for line in out.splitlines():
+                m = BT_DEVICE_LINE_RE.match(line.strip())
+                if not m:
+                    continue
+                mac = m.group(1).upper()
+                name = (m.group(2) or "").strip() or mac
+                raw_entries.append((mac, name, assigned_adapter.get(mac, "hci0")))
 
         devices: List[Dict[str, Any]] = []
         seen: set[str] = set()
-        for line in out.splitlines():
-            m = BT_DEVICE_LINE_RE.match(line.strip())
-            if not m:
-                continue
-            mac = m.group(1).upper()
+        for mac, name, adapter in raw_entries:
             if mac in seen:
                 continue
             seen.add(mac)
-            name = (m.group(2) or "").strip() or mac
-            is_kallsup = ("kallsup" in name.lower()) or ("ikea" in name.lower())
+            low = name.lower()
+            is_known_spk = any(k in low for k in ("kallsup", "ikea", "soundcore", "boom", "anker"))
             paired = False
             connected = False
-            if is_kallsup or mac in assigned:
-                irc, iout, _ = self.runner(["bluetoothctl", "info", mac])
-                if irc == 0:
-                    paired = "Paired: yes" in iout
-                    connected = "Connected: yes" in iout
+            if is_known_spk or mac in assigned:
+                paired, connected, _ = self._bt_info(mac, adapter)
             short_id = mac[-5:]
             devices.append({
                 "mac": mac,
                 "short_id": short_id,
                 "name": name,
-                "is_kallsup": is_kallsup,
+                "adapter": adapter,
+                "is_kallsup": is_known_spk,
                 "paired": paired,
                 "connected": connected,
                 "assigned_channel": assigned.get(mac),
@@ -653,10 +750,16 @@ class SurroundBackend:
         return devices
 
     def scan_bluetooth(self, duration_s: int = 8) -> Dict[str, Any]:
-        """Run a bounded non-interactive Bluetooth scan and list discovered devices."""
+        """Run a bounded non-interactive Bluetooth scan (using hci1 when dual-adapter is present)."""
         dur = max(3, min(20, int(duration_s)))
         with self._lock:
-            self.runner(["bluetoothctl", "--timeout", str(dur), "scan", "on"])
+            # Prefer scanning on hci1 if dual-adapter is active so new speakers (Boom 2 / rears) land on hci1
+            if pathlib.Path("/sys/class/bluetooth/hci1").exists():
+                self.runner(["busctl", "call", "org.bluez", "/org/bluez/hci1", "org.bluez.Adapter1", "StartDiscovery"])
+                time.sleep(dur)
+                self.runner(["busctl", "call", "org.bluez", "/org/bluez/hci1", "org.bluez.Adapter1", "StopDiscovery"])
+            else:
+                self.runner(["bluetoothctl", "--timeout", str(dur), "scan", "on"])
         return {"ok": True, "devices": self.list_bluetooth_devices()}
 
     def connect_bluetooth(self, mac: str) -> Dict[str, Any]:
@@ -701,6 +804,13 @@ class SurroundBackend:
 
             updates[f"SPEAKER_{ch}_MAC"] = mac_u
             updates[f"SPEAKER_{ch}_NODE"] = node
+            # Detect which adapter currently hosts this MAC (hci1 vs hci0)
+            mac_under = mac_u.replace(":", "_")
+            rc1, _, _ = self.runner(["busctl", "introspect", "org.bluez", f"/org/bluez/hci1/dev_{mac_under}", "org.bluez.Device1"])
+            if rc1 == 0:
+                updates[f"SPEAKER_{ch}_ADAPTER"] = "hci1"
+            else:
+                updates[f"SPEAKER_{ch}_ADAPTER"] = "hci0"
             update_shell_kv(
                 self.config_dir / "speakers.local",
                 updates,
