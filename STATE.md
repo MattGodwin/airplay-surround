@@ -10,7 +10,7 @@ All software subsystems (Stages 0, 1-prep, 2, 3, 5, 6-prep) are installed, runni
 - **RAM:** 7.9 GiB total (7.6 GiB available)
 - **Power / Thermal:** `throttled=0x0`, `40.0 °C` idle
 - **Network:** 5 GHz Wi-Fi (`5540 MHz`, `-42 dBm`, `433 Mbit/s`) — cleanly separated from 2.4 GHz Bluetooth
-- **Bluetooth:** Cypress Semiconductor (`hci0`, BT 5.0, `2C:CF:67:74:90:76`), WirePlumber `0.5.8` configured for A2DP source-only plain SBC (no SBC-XQ, no HFP/HSP)
+- **Bluetooth:** Cypress Semiconductor (`hci0`, BT 5.0, `2C:CF:67:74:90:76`), WirePlumber `0.5.8` configured for A2DP source-only plain SBC (no SBC-XQ, no HFP/HSP) + custom 6-endpoint multi-SBC SPA plugin (`/usr/local/lib/airplay-surround-spa/bluez5/libspa-codec-bluez5-sbc.so` via `SPA_PLUGIN_DIR`) so 4+ SBC-only KALLSUP speakers connect concurrently on one adapter (verified live with 2 simultaneous KALLSUPs)
 - **PipeWire:** `1.4.2` — `quad_eq_in` (6-stage KALLSUP Cinema biquad EQ, 105 Hz HPF, -3.5 dB preamp) → `quad_sink` (`FL FR RL RR`) + PSD stereo→quad upmix (`15 ms` rear delay)
 - **AirPlay 2:** `nqptp` (system service) + `shairport-sync 5.6.3` (`AirPlay2` + native `pipewire` backend, user service), advertised via mDNS as **`Surround Speakers`** on `matt.local:7000` (same LAN as `Living Room` Apple TV HD at `192.168.0.48`)
 - **Phone PWA:** Live at `http://matt.local:8080` (`http://192.168.0.135:8080`)
