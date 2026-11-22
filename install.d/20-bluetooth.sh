@@ -95,7 +95,7 @@ if [[ "${WP_VER%%.*}" -eq 0 && "${WP_MINOR:-5}" -lt 5 ]]; then
 -- A2DP source only (connect to remote a2dp_sink speakers), plain SBC only, no SBC-XQ, no HFP/HSP.
 bluez_monitor.properties = {
   ["with-logind"] = false,
-  ["bluez5.roles"] = "[ a2dp_sink ]",
+  ["bluez5.roles"] = "[ a2dp_source ]",
   ["bluez5.codecs"] = "[ sbc ]",
   ["bluez5.enable-sbc-xq"] = false,
   ["bluez5.enable-msbc"] = false,
@@ -127,9 +127,9 @@ wireplumber.profiles = {
   }
 }
 
-# A2DP source only (connect to remote a2dp_sink speakers), plain SBC only, no SBC-XQ, no HFP/HSP.
+# A2DP source only (Pi streams out to remote speakers), plain SBC only, no SBC-XQ, no HFP/HSP.
 monitor.bluez.properties = {
-  bluez5.roles = [ a2dp_sink ]
+  bluez5.roles = [ a2dp_source ]
   bluez5.codecs = [ sbc ]
   bluez5.enable-sbc-xq = false
   bluez5.enable-msbc = false
