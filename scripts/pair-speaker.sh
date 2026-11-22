@@ -40,6 +40,11 @@ if [[ -n "$CH" ]]; then
   esac
 fi
 
+# Serialize with bt-reconnect.sh so periodic reconnects never collide with pairing/connecting on hci1
+LOCK_FILE="/run/user/$(id -u)/airplay-surround-bt-reconnect.lock"
+exec 9>"$LOCK_FILE"
+flock -w 15 9 || true
+
 # Auto-pick hci1 when dual-adapter is active and pairing rear/center speakers (or if device is on hci1)
 if [[ -e /sys/class/bluetooth/hci1 ]]; then
   if [[ "$CH" == "RL" || "$CH" == "RR" || "$CH" == "FC" ]]; then
@@ -105,13 +110,27 @@ else
   bluetoothctl trust "$MAC" >/dev/null 2>&1 || true
 fi
 
-# Connect if not already connected (retry once after brief pause if BlueZ is finishing service discovery)
+# Connect if not already connected (retry once; auto-recover wedged hci1 USB dongle if needed)
 if ! printf '%s\n' "$INFO" | grep -q 'Connected: yes'; then
   log_info "Connecting ${MAC} on ${ADAPTER}..."
   if ! bt_device_connect "$MAC" "$ADAPTER"; then
     sleep 2
     if ! bt_device_connect "$MAC" "$ADAPTER"; then
-      die "Paired ${MAC} on ${ADAPTER} but could not connect. Make sure the speaker is powered on and try again."
+      if [[ "$ADAPTER" == "hci1" ]] && dmesg 2>/dev/null | tail -n 80 | grep -qE 'hci1:.*(link tx timeout|killing stalled connection|tx timeout)'; then
+        log_warn "hci1 USB Bluetooth pipe stalled; resetting btusb and retrying ${MAC}..."
+        if sudo -n modprobe -r btusb >/dev/null 2>&1; then
+          sleep 1
+          sudo -n modprobe btusb >/dev/null 2>&1 || true
+          sleep 3
+          sudo -n rfkill unblock bluetooth >/dev/null 2>&1 || true
+          sudo -n hciconfig hci1 up >/dev/null 2>&1 || true
+          sudo -n hciconfig hci1 lp NONE >/dev/null 2>&1 || true
+          sleep 1
+        fi
+      fi
+      if ! bt_device_connect "$MAC" "$ADAPTER"; then
+        die "Paired ${MAC} on ${ADAPTER} but could not connect. Make sure the speaker is powered on and try again."
+      fi
     fi
   fi
   sleep 2

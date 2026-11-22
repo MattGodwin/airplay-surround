@@ -14,6 +14,8 @@ exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
 
 RECONNECTED=0
+HCI1_FAILED=0
+HCI1_ANY_CONNECTED=0
 for ch in FL FR RL RR FC; do
   mac_var="SPEAKER_${ch}_MAC"
   adp_var="SPEAKER_${ch}_ADAPTER"
@@ -23,6 +25,7 @@ for ch in FL FR RL RR FC; do
 
   info="$(bt_device_info "$mac" "$adapter" 2>/dev/null || true)"
   if printf '%s\n' "$info" | grep -q 'Connected: yes'; then
+    [[ "$adapter" == "hci1" ]] && HCI1_ANY_CONNECTED=1
     continue
   fi
   if ! printf '%s\n' "$info" | grep -q 'Trusted: yes'; then
@@ -33,10 +36,49 @@ for ch in FL FR RL RR FC; do
   if bt_device_connect "$mac" "$adapter"; then
     log_info "Reconnected speaker ${ch} (${mac} on ${adapter})"
     RECONNECTED=$((RECONNECTED + 1))
+    [[ "$adapter" == "hci1" ]] && HCI1_ANY_CONNECTED=1
     # Brief pause between speakers to avoid Bluetooth paging collisions
     sleep 1
+  else
+    [[ "$adapter" == "hci1" ]] && HCI1_FAILED=$((HCI1_FAILED + 1))
   fi
 done
+
+# Self-heal wedged USB Bluetooth adapter (e.g. Broadcom BCM20702A1 USB Bulk OUT hang after link tx timeout)
+if [[ -e /sys/class/bluetooth/hci1 && $HCI1_FAILED -ge 2 && $HCI1_ANY_CONNECTED -eq 0 ]]; then
+  RESET_STAMP="${STATE_RUNTIME_DIR}/hci1_reset.ts"
+  NOW_TS="$(date +%s)"
+  LAST_TS="$(cat "$RESET_STAMP" 2>/dev/null || echo 0)"
+  if (( NOW_TS - LAST_TS >= 120 )); then
+    # Only reload btusb if dmesg recently logged an hci1 link tx timeout or stalled connection
+    if dmesg 2>/dev/null | tail -n 80 | grep -qE 'hci1:.*(link tx timeout|killing stalled connection|tx timeout)'; then
+      mkdir -p "${STATE_RUNTIME_DIR}" 2>/dev/null || true
+      printf '%s\n' "$NOW_TS" > "$RESET_STAMP" 2>/dev/null || true
+      log_warn "Detected wedged USB Bluetooth adapter (hci1); reloading btusb to recover..."
+      if sudo -n modprobe -r btusb >/dev/null 2>&1; then
+        sleep 1
+        sudo -n modprobe btusb >/dev/null 2>&1 || true
+        sleep 3
+        sudo -n rfkill unblock bluetooth >/dev/null 2>&1 || true
+        sudo -n hciconfig hci1 up >/dev/null 2>&1 || true
+        sudo -n hciconfig hci1 lp NONE >/dev/null 2>&1 || true
+        sleep 1
+        for ch in RL RR FC; do
+          mac_var="SPEAKER_${ch}_MAC"
+          adp_var="SPEAKER_${ch}_ADAPTER"
+          mac="${!mac_var:-}"
+          adapter="${!adp_var:-hci0}"
+          [[ -n "$mac" && "$adapter" == "hci1" ]] || continue
+          if bt_device_connect "$mac" "hci1"; then
+            log_info "Reconnected ${ch} (${mac}) on hci1 after USB BT recovery"
+            RECONNECTED=$((RECONNECTED + 1))
+            sleep 1
+          fi
+        done
+      fi
+    fi
+  fi
+fi
 
 # Check if Boom 2 (FC) connection state changed so auto-EQ switches seamlessly (no BT drops!)
 EQ_CHANGED=0

@@ -785,9 +785,11 @@ class SurroundBackend:
                 m = re.search(r"BD Address:\s*([0-9A-Fa-f:]{17})", out_m) if rc_m == 0 else None
                 ctrl_mac = m.group(1).upper() if m else ""
                 if ctrl_mac:
+                    lock_file = f"/run/user/{os.getuid()}/airplay-surround-bt-reconnect.lock" if hasattr(os, "getuid") else "/tmp/airplay-surround-bt-reconnect.lock"
                     cmd_str = (
-                        f"(printf 'select {ctrl_mac}\\nscan on\\n'; sleep {dur}; "
-                        f"printf 'scan off\\nquit\\n') | timeout {dur + 5} bluetoothctl"
+                        f"flock -w 10 {lock_file} bash -c "
+                        f"\"(printf 'select {ctrl_mac}\\nscan on\\n'; sleep {dur}; "
+                        f"printf 'scan off\\nquit\\n') | timeout {dur + 5} bluetoothctl\""
                     )
                     self.runner(["bash", "-c", cmd_str])
                 else:
