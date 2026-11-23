@@ -129,14 +129,28 @@ render_pipewire() {
   local pulse_dir="${HOME}/.config/pipewire/pipewire-pulse.conf.d"
   mkdir -p "$pw_dir" "$fc_dir" "$cli_dir" "$pulse_dir"
 
-  # 1. Clock quantum / headroom tuning
+  # 1. Fixed clock quantum + realtime rtkit priority (prevents 1024<->2048 quantum-switch pops & preemption crackles)
   cat > "${pw_dir}/10-airplay-surround-clock.conf" <<EOF
 # Managed by airplay-surround (scripts/apply-audio.sh)
 context.properties = {
-  default.clock.rate        = 48000
-  default.clock.quantum     = ${PW_CLOCK_QUANTUM:-1024}
-  default.clock.min-quantum = ${PW_CLOCK_MIN_QUANTUM:-512}
-  default.clock.max-quantum = ${PW_CLOCK_MAX_QUANTUM:-2048}
+  default.clock.rate          = 48000
+  default.clock.force-rate    = 48000
+  default.clock.quantum       = ${PW_CLOCK_QUANTUM:-1024}
+  default.clock.force-quantum = ${PW_CLOCK_QUANTUM:-1024}
+  default.clock.min-quantum   = ${PW_CLOCK_MIN_QUANTUM:-512}
+  default.clock.max-quantum   = ${PW_CLOCK_MAX_QUANTUM:-2048}
+  module.rt.args = {
+    rt.prio = 20
+  }
+}
+EOF
+
+  cat > "${fc_dir}/10-airplay-surround-rt.conf" <<'EOF'
+# Managed by airplay-surround (scripts/apply-audio.sh): realtime priority via rtkit for filter-chain DSP
+context.properties = {
+  module.rt.args = {
+    rt.prio = 20
+  }
 }
 EOF
 
@@ -398,13 +412,13 @@ EOF
 )
           ;;
         *)
-          # center_sub (default, tuned for Soundcore Boom 2): 32 Hz subsonic HPF +
-          # tight +2.5 dB sub-bass shelf + +1.5 dB vocal presence @ 1.5 kHz
+          # center_sub (default, tuned for Soundcore Boom 2): -3.1 dB summing headroom (zero S16LE clipping),
+          # 32 Hz subsonic HPF + tight +2.0 dB sub-bass shelf + +1.0 dB vocal presence @ 1.5 kHz
           fc_nodes=$(cat <<EOF
-          { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = 0.5 "Gain 2" = 0.5 } }
+          { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = 0.35 "Gain 2" = 0.35 } }
           { type = builtin name = fc_subhp  label = bq_highpass control = { "Freq" = 32.0 "Q" = 0.707 } }
-          { type = builtin name = fc_shelf  label = bq_lowshelf control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 "Gain" = 2.5 } }
-          { type = builtin name = fc_stage2 label = bq_peaking  control = { "Freq" = 1500.0 "Q" = 1.1 "Gain" = 1.5 } }
+          { type = builtin name = fc_shelf  label = bq_lowshelf control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 "Gain" = 2.0 } }
+          { type = builtin name = fc_stage2 label = bq_peaking  control = { "Freq" = 1500.0 "Q" = 1.1 "Gain" = 1.0 } }
 EOF
 )
           fc_links=$(cat <<'EOF'
