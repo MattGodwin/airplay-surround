@@ -482,15 +482,15 @@ EOF
 )
           ;;
         *)
-          # center_sub (default, tuned for Soundcore Boom 2): summing headroom (zero S16LE clipping),
-          # 32 Hz subsonic HPF + tight +2.0 dB sub-bass shelf + +1.0 dB vocal presence @ 1.5 kHz
-          local fc_gain="0.35"
-          [[ "$UPMIX_MODE" == "cinema_3d" ]] && fc_gain="0.42"
+          # center_sub (default, tuned for Soundcore Boom 2): clean unity center + rich +3.0 dB sub-bass shelf
+          # (32 Hz subsonic HPF + +3.0 dB shelf below crossover + +1.5 dB vocal presence @ 1.5 kHz)
+          local fc_gain="0.40"
+          [[ "$UPMIX_MODE" == "cinema_3d" ]] && fc_gain="0.48"
           fc_nodes=$(cat <<EOF
           { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = ${fc_gain} "Gain 2" = ${fc_gain} } }
           { type = builtin name = fc_subhp  label = bq_highpass control = { "Freq" = 32.0 "Q" = 0.707 } }
-          { type = builtin name = fc_shelf  label = bq_lowshelf control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 "Gain" = 2.0 } }
-          { type = builtin name = fc_stage2 label = bq_peaking  control = { "Freq" = 1500.0 "Q" = 1.1 "Gain" = 1.0 } }
+          { type = builtin name = fc_shelf  label = bq_lowshelf control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 "Gain" = 3.0 } }
+          { type = builtin name = fc_stage2 label = bq_peaking  control = { "Freq" = 1500.0 "Q" = 1.1 "Gain" = 1.5 } }
 EOF
 )
           fc_links=$(cat <<'EOF'
@@ -820,6 +820,22 @@ apply_live() {
       wpctl set-volume "$lb_id" "$lin_gain" || true
       wpctl set-mute "$lb_id" 0 || true
       log_info "Speaker ${ch}: total=${total_db} dB (linear=${lin_gain}) on node ${lb_id}"
+    fi
+
+    # Keep Bluetooth speaker hardware volumes matched (avoids Boom 2 booting at 22% / -36 dB cubic!)
+    local mac_var="SPEAKER_${ch}_MAC"
+    local node_var="SPEAKER_${ch}_NODE"
+    local mac="${!mac_var:-}"
+    local explicit_node="${!node_var:-}"
+    if [[ -n "$mac" || -n "$explicit_node" ]]; then
+      local bt_node bt_id hw_vol
+      bt_node="$(mac_to_pw_node "$mac" "$explicit_node")"
+      hw_vol="0.80"
+      [[ "$ch" == "FC" ]] && hw_vol="0.75"
+      if bt_id="$(find_pw_node_id "$bt_node" 2>/dev/null)"; then
+        wpctl set-volume "$bt_id" "$hw_vol" || true
+        wpctl set-mute "$bt_id" 0 || true
+      fi
     fi
   done
 }
