@@ -5,6 +5,13 @@
      (300 ms apart) so background noise or startup latency can NEVER cause false lock.
   3. Zero-dependency matched-filter cross-correlation analyzer for phone-mic recordings.
 
+Hardening guarantees:
+  - Strictly routes through quad_sink so probe/clicks NEVER exceed Master Volume.
+  - Temporarily zeroes live delays & flattens trims to 0 dB (<= 1.0) during the 5.5 s probe,
+    then ALWAYS restores previous live delays, trims, and unmutes in `finally` (C1).
+  - Refuses partial delay updates if ANY active speaker is missed (C2 — never mixes references!).
+  - Serializes with flock & cleanly stops running click tracks before probing (M3).
+
 Usage:
   sync-tools.py --clicks all|fl-fc|fl-fr|fl-rl|rl-rr
   sync-tools.py --stop
@@ -20,6 +27,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -28,12 +36,17 @@ import time
 import wave
 from typing import Any, Dict, List, Sequence, Tuple
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # Windows unit tests
+
 SR = 48000
 CHIRP_DURATION_S = 0.080
 CHIRP_F0 = 700.0
 CHIRP_F1 = 3600.0
 WAKE_FREQ_HZ = 220.0
-# Exact sample-locked timeline inside the single 5.15s probe WAV:
+# Exact sample-locked timeline inside the single 5.45s probe WAV:
 #   0.00..0.60s: soft 220 Hz wake-up hum on all channels (wakes sleeping KALLSUP Class-D amps!)
 #                + continuous subtle 220 Hz keepalive bed (stripped by 550 Hz HPF before analysis)
 #   0.65s: FL anchor #1  \  Unique 300.0 ms double-chirp lock!
@@ -41,21 +54,22 @@ WAKE_FREQ_HZ = 220.0
 #   1.75s: FR            (+1.100 s from anchor #1)
 #   2.65s: RL            (+2.000 s from anchor #1)
 #   3.55s: RR            (+2.900 s from anchor #1)
-#   3.85s: FL/FR/RL/RR muted, FC unmuted; 3.95..4.35s soft 220 Hz wake-up hum wakes Boom 2
-#   4.45s: FC (Boom 2)   (+3.800 s from anchor #1)
+#   3.95s: FL/FR/RL/RR muted, FC unmuted; 4.10..4.65s (550 ms) soft 220 Hz wake-up hum wakes Boom 2
+#   4.75s: FC (Boom 2)   (+4.100 s from anchor #1)
 ANCHOR_PAIR_GAP_S = 0.300
 CHIRP_OFFSETS_S = {
     "FL": 0.000,
     "FR": 1.100,
     "RL": 2.000,
     "RR": 2.900,
-    "FC": 3.800,
+    "FC": 4.100,
 }
 CHIRP_LEAD_S = 0.650
 CHIRP_ORDER = ("FL", "FR", "RL", "RR", "FC")
 
 CLICKS_WAV_PREFIX = pathlib.Path("/tmp/airplay-surround-clicks")
-CHIRP_WAV = pathlib.Path("/tmp/airplay-surround-5chirp-v3.wav")
+CHIRP_WAV = pathlib.Path("/tmp/airplay-surround-5chirp-v4.wav")
+REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
 
 
 def runtime_dir() -> pathlib.Path:
@@ -70,7 +84,7 @@ def generate_chirp(
     duration_s: float = CHIRP_DURATION_S,
     f0: float = CHIRP_F0,
     f1: float = CHIRP_F1,
-    amplitude: float = 0.72,
+    amplitude: float = 0.85,
 ) -> List[float]:
     """Generate a Hann-windowed log-sine chirp for sharp cross-correlation peaks."""
     n = int(round(sample_rate * duration_s))
@@ -86,7 +100,7 @@ def generate_chirp(
 
 
 def find_pw_nodes() -> Dict[str, int]:
-    """Map PipeWire node.name -> node id for loopback mutes and live delay controls."""
+    """Map PipeWire node.name -> node id for loopback mutes and unified live delay/gain controls."""
     try:
         out = subprocess.check_output(["pw-dump", "Node"], text=True, stderr=subprocess.DEVNULL, timeout=3)
         objs = json.loads(out)
@@ -96,7 +110,7 @@ def find_pw_nodes() -> Dict[str, int]:
     for o in objs:
         props = (o.get("info") or {}).get("props") or {}
         name = props.get("node.name", "")
-        if name.startswith("quad_loopback_") or name == "quad_fc_in":
+        if name.startswith("quad_loopback_") or name in ("quad_fc_in", "quad_sink"):
             mapping[name] = int(o["id"])
     return mapping
 
@@ -115,24 +129,45 @@ def set_channel_mutes(nodes: Dict[str, int], active_channels: Sequence[str]) -> 
         p.wait()
 
 
-def set_live_delays_zero(nodes: Dict[str, int]) -> None:
-    """Zero all 5 live PipeWire delay controls in parallel before probing raw acoustic latency."""
-    procs: List[subprocess.Popen[bytes]] = []
+def snapshot_filter_params(nodes: Dict[str, int]) -> Dict[int, Tuple[float, float]]:
+    """Read current (gain, delay_s) on all 5 unified quad_loopback_{ch}.in filter-chains."""
+    saved: Dict[int, Tuple[float, float]] = {}
     for ch in CHIRP_ORDER:
-        if ch == "FC":
-            nid = nodes.get("quad_fc_in")
-            param = "fc_delay:Delay (s)"
-        else:
-            nid = nodes.get(f"quad_loopback_{ch.lower()}.in")
-            param = "dly:Delay (s)"
-        if nid is not None:
-            procs.append(
-                subprocess.Popen(
-                    ["pw-cli", "s", str(nid), "Props", f'{{ params = [ "{param}" 0.0000 ] }}'],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+        nid = nodes.get(f"quad_loopback_{ch.lower()}.in")
+        if nid is None:
+            continue
+        gain_v = 1.0
+        dly_v = 0.0
+        try:
+            out = subprocess.check_output(["pw-cli", "e", str(nid), "Props"], text=True, stderr=subprocess.DEVNULL, timeout=2)
+            mg = re.search(r'"gain:Gain 1"\s+Float\s+([0-9.eE+-]+)', out)
+            md = re.search(r'"dly:Delay \(s\)"\s+Float\s+([0-9.eE+-]+)', out)
+            if mg:
+                gain_v = float(mg.group(1))
+            if md:
+                dly_v = float(md.group(1))
+        except Exception:
+            pass
+        saved[nid] = (gain_v, dly_v)
+    return saved
+
+
+def set_filter_params(param_map: Dict[int, Tuple[float, float]]) -> None:
+    """Atomically set (gain, delay_s) across filter-chain nodes in parallel via pw-cli."""
+    procs: List[subprocess.Popen[bytes]] = []
+    for nid, (gain_v, dly_v) in param_map.items():
+        g = max(0.0, min(1.0, float(gain_v)))
+        d = max(0.0, min(0.25, float(dly_v)))
+        procs.append(
+            subprocess.Popen(
+                [
+                    "pw-cli", "s", str(nid), "Props",
+                    f'{{ params = [ "gain:Gain 1" {g:.5f} "dly:Delay (s)" {d:.4f} ] }}',
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
+        )
     for p in procs:
         p.wait()
 
@@ -155,6 +190,13 @@ def stop_sync_audio() -> None:
                         os.kill(pid, signal.SIGTERM)
                     except Exception:
                         pass
+                # Wait briefly so the old click process's cleanup finishes BEFORE we touch mutes
+                for _ in range(15):
+                    try:
+                        os.kill(pid, 0)
+                        time.sleep(0.04)
+                    except OSError:
+                        break
         except Exception:
             pass
         try:
@@ -256,35 +298,35 @@ def play_clicks(mode: str) -> int:
 
 
 def ensure_5chirp_wav() -> pathlib.Path:
-    """Create the sample-locked 5.15s 4-channel WAV with amp wake-up hum + FL double-chirp + FR/RL/RR/FC."""
+    """Create the sample-locked 5.45s 4-channel WAV with amp wake-up hum + FL double-chirp + FR/RL/RR/FC."""
     if CHIRP_WAV.is_file():
         return CHIRP_WAV
     chirp = generate_chirp(SR, amplitude=0.85)
-    total_s = CHIRP_LEAD_S + CHIRP_OFFSETS_S["FC"] + 0.70
+    total_s = CHIRP_LEAD_S + CHIRP_OFFSETS_S["FC"] + 0.70  # 5.45s
     total = int(round(total_s * SR))
     buf = array.array("h", [0] * (total * 4))
 
-    # Continuous low-level 220 Hz keepalive bed + 0.60s initial wake-up hum + 0.40s FC wake-up hum
+    # Continuous low-level 220 Hz keepalive bed + 0.60s initial wake-up hum + 0.55s FC wake-up hum
     # Keeps sleeping KALLSUP & Boom 2 Class-D amps 100% awake so zero chirps are swallowed;
     # completely removed by the 550 Hz Butterworth HPF in analyze_phone_recording().
-    fc_wake_start = CHIRP_LEAD_S + CHIRP_OFFSETS_S["RR"] + 0.40  # 3.95s
-    fc_wake_end = CHIRP_LEAD_S + CHIRP_OFFSETS_S["FC"] - 0.10    # 4.35s
+    fc_wake_start = CHIRP_LEAD_S + CHIRP_OFFSETS_S["RR"] + 0.55  # 4.10s
+    fc_wake_end = CHIRP_LEAD_S + CHIRP_OFFSETS_S["FC"] - 0.10    # 4.65s
     fade_end = total_s - 0.10
     two_pi_f = 2.0 * math.pi * WAKE_FREQ_HZ / SR
     for i in range(total):
         t = i / SR
         if t < 0.60:
             env = min(1.0, t / 0.04) * min(1.0, (0.60 - t) / 0.04)
-            amp = 0.035 + 0.105 * env
+            amp = 0.04 + 0.12 * env
         elif t < fade_end:
-            amp = 0.035
+            amp = 0.04
         else:
-            amp = 0.035 * max(0.0, (total_s - t) / 0.10)
+            amp = 0.04 * max(0.0, (total_s - t) / 0.10)
 
         fc_boost = 0.0
         if fc_wake_start <= t <= fc_wake_end:
             fenv = min(1.0, (t - fc_wake_start) / 0.04) * min(1.0, (fc_wake_end - t) / 0.04)
-            fc_boost = 0.105 * fenv
+            fc_boost = 0.14 * fenv
 
         s_base = int(round(amp * 30000.0 * math.sin(two_pi_f * i)))
         s_front = int(round((amp + fc_boost) * 30000.0 * math.sin(two_pi_f * i)))
@@ -321,30 +363,53 @@ def ensure_5chirp_wav() -> pathlib.Path:
 
 
 def play_5chirp_sequence() -> int:
-    """Zero live delays, isolate FL/FR from FC, and play the sample-locked 5-chirp sequence."""
-    # Stop any running sync click loop without slow extra unmute round-trips
-    subprocess.run(["pkill", "-f", "airplay-surround-clicks"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    wav_path = ensure_5chirp_wav()
-    nodes = find_pw_nodes()
+    """Zero live delays & flatten trims to 0 dB (strictly <= Master Volume), play 5-chirp probe,
+    and ALWAYS restore prior live delays, trims, and mutes in `finally` (C1)."""
+    lock_path = runtime_dir() / "sync.lock"
+    lock_fd = open(lock_path, "w")
+    if fcntl is not None:
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
 
-    # Measure TRUE raw acoustic latency from a clean 0 ms delay baseline
-    set_live_delays_zero(nodes)
-    set_channel_mutes(nodes, ("FL", "FR", "RL", "RR"))
-
-    def switch_to_fc() -> None:
-        # Switch during the silent gap after RR (3.55s + 0.30s = 3.85s), right before FC's 3.95s wake-up hum
-        time.sleep(CHIRP_LEAD_S + CHIRP_OFFSETS_S["RR"] + 0.30)
-        set_channel_mutes(nodes, ("FC",))
-
-    t = threading.Thread(target=switch_to_fc, daemon=True)
-    t.start()
     try:
-        rc = subprocess.run(
+        stop_sync_audio()
+        wav_path = ensure_5chirp_wav()
+        nodes = find_pw_nodes()
+        saved_params = snapshot_filter_params(nodes)
+
+        # Measure TRUE raw acoustic latency from a clean 0 ms delay / 0 dB trim baseline.
+        # Audio routes strictly through quad_sink so it NEVER exceeds the user's Master Volume.
+        set_filter_params({nid: (1.0, 0.0) for nid in saved_params})
+        set_channel_mutes(nodes, ("FL", "FR", "RL", "RR"))
+
+        proc = subprocess.Popen(
             ["pw-play", "--target=quad_sink", "--channel-map=FL,FR,RL,RR", str(wav_path)]
-        ).returncode
+        )
+
+        # Start mute switch timer AFTER pw-play has spawned so RR is never clipped!
+        # Switch at 3.95s (320 ms after RR ends, 150 ms before FC's 550 ms wake-up hum at 4.10s).
+        switch_cancel = threading.Event()
+
+        def switch_to_fc() -> None:
+            if not switch_cancel.wait(CHIRP_LEAD_S + CHIRP_OFFSETS_S["RR"] + 0.40):
+                set_channel_mutes(nodes, ("FC",))
+
+        t = threading.Thread(target=switch_to_fc, daemon=True)
+        t.start()
+        try:
+            rc = proc.wait()
+        finally:
+            switch_cancel.set()
+            t.join(timeout=1.0)
+            # C1: ALWAYS restore prior live delays & trims right after probe finishes!
+            # If analysis succeeds moments later, backend.update_settings() writes the new delays.
+            if saved_params:
+                set_filter_params(saved_params)
+            unmute_all_channels(nodes)
+        return rc
     finally:
-        unmute_all_channels(nodes)
-    return rc
+        if fcntl is not None:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+        lock_fd.close()
 
 
 def highpass_filter(samples: Sequence[float], sample_rate: int, cutoff_hz: float = 550.0) -> List[float]:
@@ -377,13 +442,13 @@ def analyze_phone_recording(
 ) -> Dict[str, Any]:
     """Cross-correlate a phone-mic 16-bit mono PCM recording against the FL double-chirp anchor + 5 speakers.
 
-    Because play_5chirp_sequence() zeros live delays before probing, the detected relative offsets
-    are direct raw acoustic arrival differences — immune to prior delay state!
+    Requires ALL active speakers to be detected cleanly (C2) so delays are never mixed across
+    different reference baselines.
     """
     raw = array.array("h")
     raw.frombytes(pcm_i16[: (len(pcm_i16) // 2) * 2])
-    if len(raw) < int(sample_rate * 5.2):
-        raise ValueError("Recording too short — keep the phone still for the full 7 seconds.")
+    if len(raw) < int(sample_rate * 5.8):
+        raise ValueError("Recording too short — keep the phone still for the full 8 seconds.")
 
     # Save debug copy on Linux/Pi so diagnostics can inspect real recordings if needed
     try:
@@ -439,9 +504,8 @@ def analyze_phone_recording(
         except Exception:
             pass
 
-    # Step 1: Find the UNIQUE FL double-chirp anchor anywhere in 0.0 .. 3.0 s
-    # Maximizes corr(t) * corr(t + 300ms) so single noises/taps can NEVER false-lock!
-    max_anchor_end = min(len(rec) - m - pair_gap_samples - 1, int(3.00 * sample_rate))
+    # Step 1: Find the UNIQUE FL double-chirp anchor anywhere in 0.0 .. 3.2 s
+    max_anchor_end = min(len(rec) - m - pair_gap_samples - 1, int(3.20 * sample_rate))
     lags, vals = coarse_profile(0, max_anchor_end + pair_gap_samples)
     if len(vals) < 10:
         raise ValueError("Recording too short to locate calibration anchor.")
@@ -465,7 +529,7 @@ def analyze_phone_recording(
     anchor_coarse_min = min(vals[best_i], max(vals[best_i + gap_steps - 1 : best_i + gap_steps + 2]))
     anchor_coarse_snr = anchor_coarse_min / noise_floor
     anchor_ref_peak = max(anchor_val, anchor2_val, 1e-6)
-    if anchor_coarse_snr < 4.5 or anchor_ref_peak < 0.02 or abs(anchor_pair_err_ms) > 18.0:
+    if anchor_coarse_snr < 4.5 or anchor_ref_peak < 0.015 or abs(anchor_pair_err_ms) > 18.0:
         write_debug({
             "ok": False,
             "stage": "anchor",
@@ -476,7 +540,7 @@ def analyze_phone_recording(
             "anchor2_val": round(anchor2_val, 4),
         })
         raise ValueError(
-            "Could not hear the FL double-chirp clearly. Pause music, set volume to ~50%, hold phone at the sofa, and retry."
+            "Could not hear the FL double-chirp clearly. Pause music, keep Master Volume around 40-60%, hold phone at the sofa, and retry."
         )
 
     # Step 2: Locate each speaker within +/- 280 ms of its exact expected slot from anchor_lag
@@ -506,7 +570,6 @@ def analyze_phone_recording(
             lag, pk_val = refine_peak(wl[bi], w0, w1)
         rel_ms = (lag - expected) * 1000.0 / sample_rate
         level_ratio = pk_val / anchor_ref_peak
-        # Require BOTH local SNR and realistic acoustic level (>= 6% of FL anchor) so silent noise-gated slots never false-lock
         detected = (snr >= 4.5) and (level_ratio >= 0.06) and (abs(rel_ms) <= 240.0)
         measured[ch] = {
             "relative_ms": round(rel_ms, 1),
@@ -517,18 +580,22 @@ def analyze_phone_recording(
 
     detected_chs = [ch for ch, info in measured.items() if info["detected"]]
     missed_chs = [ch for ch, info in measured.items() if not info["detected"]]
-    if len(detected_chs) < 2:
+
+    # C2: Refuse partial apply when ANY active speaker was missed (never mix old & new references!)
+    if missed_chs or len(detected_chs) < 2:
         write_debug({
             "ok": False,
-            "stage": "detect",
+            "stage": "partial",
             "anchor_s": round(anchor_lag / sample_rate, 3),
             "anchor_pair_err_ms": anchor_pair_err_ms,
             "measured": measured,
+            "detected": detected_chs,
+            "missed": missed_chs,
         })
         heard_txt = ", ".join(detected_chs) or "none"
-        missed_txt = ", ".join(missed_chs) or "none"
+        missed_txt = ", ".join(missed_chs) or "unknown"
         raise ValueError(
-            f"Heard {heard_txt} only (missed {missed_txt}). Pause music, raise volume to ~55%, and retry."
+            f"Heard {heard_txt} but missed {missed_txt} — previous delays kept unchanged. Check that {missed_txt} is powered on, keep room quiet, and tap Retry."
         )
 
     # Step 3: Align all detected speakers to the slowest raw acoustic arrival (min delay = 0 ms)
@@ -560,7 +627,7 @@ def analyze_phone_recording(
         "new_delays_ms": new_delays,
         "spread_before_ms": spread,
         "detected_count": len(detected_chs),
-        "missed": missed_chs,
+        "missed": [],
     }
     write_debug(result)
     return result
@@ -573,6 +640,7 @@ def main() -> int:
     group.add_argument("--stop", action="store_true", help="Stop active sync clicks and unmute all speakers")
     group.add_argument("--chirp", action="store_true", help="Play 5-speaker acoustic calibration chirps")
     group.add_argument("--ensure-wavs", action="store_true", help="Pre-generate cached probe WAV")
+    group.add_argument("--analyze-json", metavar="FILE", help="Analyze base64 PCM JSON request file in a subprocess")
     args = parser.parse_args()
 
     if args.ensure_wavs:
@@ -583,6 +651,13 @@ def main() -> int:
         return 0
     if args.clicks:
         return play_clicks(args.clicks)
+    if args.analyze_json:
+        import base64
+        req = json.loads(pathlib.Path(args.analyze_json).read_text(encoding="utf-8"))
+        pcm = base64.b64decode(req["pcm_b64"])
+        res = analyze_phone_recording(pcm, int(req["sample_rate"]), req["active_channels"], req.get("current_delays"))
+        print(json.dumps(res))
+        return 0
     return play_5chirp_sequence()
 
 

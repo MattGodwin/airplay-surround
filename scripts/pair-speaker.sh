@@ -46,12 +46,14 @@ exec 9>"$LOCK_FILE"
 flock -w 15 9 || true
 
 # Auto-pick hci1 when dual-adapter is active and pairing rear/center speakers (or if device is on hci1)
+MAC_UP="${MAC^^}"
+MAC_UNDER="${MAC_UP//:/_}"
 if [[ -e /sys/class/bluetooth/hci1 ]]; then
   if [[ "$CH" == "RL" || "$CH" == "RR" || "$CH" == "FC" ]]; then
     ADAPTER="hci1"
-  elif [[ -n "$MAC" ]] && busctl introspect org.bluez "/org/bluez/hci1/dev_${MAC^^//:/_}" org.bluez.Device1 >/dev/null 2>&1; then
+  elif [[ -n "$MAC_UP" ]] && busctl introspect org.bluez "/org/bluez/hci1/dev_${MAC_UNDER}" org.bluez.Device1 >/dev/null 2>&1; then
     ADAPTER="hci1"
-  elif [[ $CONNECT_ONLY -eq 1 && -n "$MAC" ]] && ! busctl introspect org.bluez "/org/bluez/hci0/dev_${MAC^^//:/_}" org.bluez.Device1 >/dev/null 2>&1; then
+  elif [[ $CONNECT_ONLY -eq 1 && -n "$MAC_UP" ]] && ! busctl introspect org.bluez "/org/bluez/hci0/dev_${MAC_UNDER}" org.bluez.Device1 >/dev/null 2>&1; then
     # Default new speakers to hci1 once hci0 already has 2 speakers
     ADAPTER="hci1"
   fi

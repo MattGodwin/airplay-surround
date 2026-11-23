@@ -275,6 +275,99 @@ class SurroundBackend:
         else:
             self.runtime_dir = repo_dir / ".runtime"
         self._lock = threading.Lock()
+        self._apply_lock = threading.Lock()
+        self._bt_cache_ts: float = 0.0
+        self._bt_cache_devices: List[Dict[str, Any]] = []
+        state_home = pathlib.Path(os.environ.get("XDG_STATE_HOME") or (pathlib.Path.home() / ".local" / "state"))
+        self.power_state_file = (
+            (runtime_dir / "power.state") if runtime_dir is not None else (state_home / "airplay-surround" / "power.state")
+        )
+
+    def invalidate_bt_cache(self) -> None:
+        self._bt_cache_ts = 0.0
+
+    def get_power_status(self) -> Dict[str, Any]:
+        """Return persistent power state ('on' | 'standby') and any active transition phase."""
+        persisted = "on"
+        try:
+            if self.power_state_file.is_file():
+                val = self.power_state_file.read_text(encoding="utf-8").strip().lower()
+                if val == "standby":
+                    persisted = "standby"
+        except Exception:
+            pass
+        phase_file = self.runtime_dir / "power-phase.json"
+        if phase_file.is_file():
+            try:
+                data = json.loads(phase_file.read_text(encoding="utf-8"))
+                age = time.time() - float(data.get("updated_at", 0))
+                st = str(data.get("state", persisted))
+                # If a transition phase is recent (< 45s), report live progress; otherwise settle to persisted state
+                if age < 45.0 and st in ("waking", "standby", "shutdown", "rebooting", "on"):
+                    if st in ("on", "standby"):
+                        st = persisted
+                    return {
+                        "state": st,
+                        "phase": str(data.get("phase", "ready")),
+                        "progress": int(data.get("progress", 100)),
+                        "detail": str(data.get("detail", "")),
+                    }
+            except Exception:
+                pass
+        return {
+            "state": persisted,
+            "phase": "idle" if persisted == "standby" else "ready",
+            "progress": 100,
+            "detail": "System off — speakers disconnected" if persisted == "standby" else "System on",
+        }
+
+    def is_standby(self) -> bool:
+        return self.get_power_status().get("state") == "standby"
+
+    def set_power(self, mode: str) -> Dict[str, Any]:
+        """Trigger standby, wake ('on'), shutdown, or reboot asynchronously via scripts/power.sh."""
+        m = mode.strip().lower()
+        if m not in ("standby", "on", "shutdown", "reboot"):
+            raise ValueError("power mode must be one of standby, on, shutdown, reboot")
+        self.invalidate_bt_cache()
+        power_script = str(self.repo_dir / "scripts" / "power.sh")
+
+        # Update persistent state immediately so UI polling sees the intended transition without lag
+        try:
+            self.power_state_file.parent.mkdir(parents=True, exist_ok=True)
+            if m in ("standby", "shutdown"):
+                self.power_state_file.write_text("standby\n", encoding="utf-8")
+            elif m == "on":
+                self.power_state_file.write_text("on\n", encoding="utf-8")
+        except Exception:
+            pass
+
+        initial_state = {"standby": "standby", "on": "waking", "shutdown": "shutdown", "reboot": "rebooting"}[m]
+        initial_detail = {
+            "standby": "Turning off — disconnecting speakers...",
+            "on": "Turning on — waking Bluetooth & speakers...",
+            "shutdown": "Shutting down Raspberry Pi — safe to unplug in ~15 s",
+            "reboot": "Rebooting Raspberry Pi...",
+        }[m]
+        try:
+            self.runtime_dir.mkdir(parents=True, exist_ok=True)
+            (self.runtime_dir / "power-phase.json").write_text(
+                json.dumps({"state": initial_state, "phase": "starting", "progress": 10, "detail": initial_detail, "updated_at": time.time()}),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+        if self._is_default_runner:
+            subprocess.Popen(
+                [power_script, m],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return {"ok": True, "mode": m, "power": self.get_power_status()}
+        rc, out, err = self.runner([power_script, m])
+        return {"ok": rc == 0, "mode": m, "output": (out + err).strip(), "power": self.get_power_status()}
 
     def _read_config(self, name: str) -> Dict[str, str]:
         base = parse_shell_kv(self.config_dir / f"{name}.example")
@@ -450,10 +543,11 @@ class SurroundBackend:
         return {
             "ok": True,
             "hostname": socket.gethostname(),
+            "power": self.get_power_status(),
             "airplay": self.get_airplay_playing(),
             "demo": self.get_demo_status(),
             "speakers": speakers,
-            "bluetooth_devices": self.list_bluetooth_devices(),
+            "bluetooth_devices": self.list_bluetooth_devices(use_cache=True),
             "settings": settings,
             "eq_bands": EQ_BAND_DEFS,
             "eq_presets": EQ_PRESETS,
@@ -661,7 +755,9 @@ class SurroundBackend:
         applied_rc = 0
         apply_err = ""
         if flags:
-            applied_rc, _, apply_err = self.runner([apply_script, *flags])
+            # Serialize apply-audio.sh executions so rapid live slider drags never race out of order (H6)
+            with self._apply_lock:
+                applied_rc, _, apply_err = self.runner([apply_script, *flags])
 
         return {
             "ok": True,
@@ -673,20 +769,36 @@ class SurroundBackend:
         }
 
     def run_action(self, action: str) -> Dict[str, Any]:
+        if action in ("standby", "power_off"):
+            return self.set_power("standby")
+        if action in ("wake", "power_on"):
+            return self.set_power("on")
+        if action == "shutdown":
+            return self.set_power("shutdown")
+        if action == "reboot":
+            return self.set_power("reboot")
+
         if action == "reconnect":
-            rc, out, err = self.runner([str(self.repo_dir / "scripts" / "bt-reconnect.sh")])
+            if self.is_standby():
+                raise ValueError("System is off — tap Turn On first.")
+            self.invalidate_bt_cache()
+            rc, out, err = self.runner([str(self.repo_dir / "scripts" / "bt-reconnect.sh"), "--force"])
             return {"ok": rc == 0, "action": action, "output": (out + err).strip()}
         if action == "restart_audio":
-            rc, out, err = self.runner([str(self.repo_dir / "scripts" / "apply-audio.sh"), "--all"])
+            with self._apply_lock:
+                rc, out, err = self.runner([str(self.repo_dir / "scripts" / "apply-audio.sh"), "--all"])
             return {"ok": rc == 0, "action": action, "output": (out + err).strip()}
         if action == "test_sweep":
-            # Play identification tone sequentially across all 4 configured channels
+            if self.is_standby():
+                raise ValueError("System is off — tap Turn On first.")
             outputs: List[str] = []
             for ch in CHANNELS:
                 rc, out, err = self.runner([str(self.repo_dir / "scripts" / "identify-speaker.sh"), ch])
                 outputs.append(f"{ch}: {'ok' if rc == 0 else (err or out).strip()}")
             return {"ok": True, "action": action, "output": "; ".join(outputs)}
         if action == "demo_start":
+            if self.is_standby():
+                raise ValueError("System is off — tap Turn On first.")
             demo_script = str(self.repo_dir / "scripts" / "surround-demo.py")
             if self._is_default_runner:
                 subprocess.Popen(
@@ -703,6 +815,8 @@ class SurroundBackend:
             rc, out, err = self.runner([sys.executable, demo_script, "--stop"])
             return {"ok": rc == 0, "action": action, "output": (out + err).strip(), "demo": {"running": False, "elapsed_s": 0, "duration_s": DEMO_DURATION_S, "segment": ""}}
         if action.startswith("sync_clicks:"):
+            if self.is_standby():
+                raise ValueError("System is off — tap Turn On first.")
             mode = action.split(":", 1)[1].strip().lower()
             if mode not in ("all", "fl-fc", "fl-fr", "fl-rl", "rl-rr"):
                 raise ValueError(f"Unknown sync clicks mode: {mode}")
@@ -721,13 +835,12 @@ class SurroundBackend:
             sync_script = str(self.repo_dir / "scripts" / "sync-tools.py")
             rc, out, err = self.runner([sys.executable, sync_script, "--stop"])
             return {"ok": rc == 0, "action": action, "output": (out + err).strip()}
-        if action == "reboot":
-            rc, out, err = self.runner(["sudo", "-n", "shutdown", "-r", "+0", "Reboot requested from AirPlay Surround Web UI"])
-            return {"ok": rc == 0, "action": action, "output": (out + err).strip()}
         raise ValueError(f"Unknown action: {action}")
 
-    def list_bluetooth_devices(self) -> List[Dict[str, Any]]:
+    def list_bluetooth_devices(self, use_cache: bool = False) -> List[Dict[str, Any]]:
         """List currently known BlueZ devices across hci0 & hci1 with live paired/connected state."""
+        if use_cache and self._is_default_runner and (time.time() - self._bt_cache_ts) < 4.0:
+            return list(self._bt_cache_devices)
         sp_cfg = self._read_config("speakers")
         assigned = {
             sp_cfg.get(f"SPEAKER_{ch}_MAC", "").strip().upper(): ch
@@ -794,10 +907,30 @@ class SurroundBackend:
             })
 
         devices.sort(key=lambda d: (not d["is_kallsup"], not d["connected"], not d["paired"], d["mac"]))
+        self._bt_cache_devices = list(devices)
+        self._bt_cache_ts = time.time()
         return devices
+
+    def _remove_bt_device_all_adapters(self, mac_u: str) -> None:
+        """Remove a Bluetooth device cleanly across BOTH hci0 and hci1 via BlueZ D-Bus (H2)."""
+        mac_under = mac_u.replace(":", "_")
+        removed_via_dbus = False
+        for adapter in ("hci0", "hci1"):
+            obj = f"/org/bluez/{adapter}/dev_{mac_under}"
+            rc, _, _ = self.runner(["busctl", "introspect", "org.bluez", obj, "org.bluez.Device1"])
+            if rc == 0:
+                self.runner(["busctl", "call", "org.bluez", obj, "org.bluez.Device1", "Disconnect"])
+                self.runner(["busctl", "call", "org.bluez", f"/org/bluez/{adapter}", "org.bluez.Adapter1", "RemoveDevice", "o", obj])
+                removed_via_dbus = True
+        if not removed_via_dbus:
+            self.runner(["bluetoothctl", "disconnect", mac_u])
+            self.runner(["bluetoothctl", "remove", mac_u])
 
     def scan_bluetooth(self, duration_s: int = 8) -> Dict[str, Any]:
         """Run a bounded non-interactive Bluetooth scan (using hci1 when dual-adapter is present)."""
+        if self.is_standby():
+            raise ValueError("System is off — tap Turn On first.")
+        self.invalidate_bt_cache()
         dur = max(3, min(20, int(duration_s)))
         with self._lock:
             if self._is_default_runner and pathlib.Path("/sys/class/bluetooth/hci1").exists():
@@ -822,9 +955,12 @@ class SurroundBackend:
 
     def connect_bluetooth(self, mac: str) -> Dict[str, Any]:
         """Pair, trust, connect, and chime a speaker by MAC (without requiring a channel yet)."""
+        if self.is_standby():
+            raise ValueError("System is off — tap Turn On first.")
         mac_u = mac.strip().upper()
         if not MAC_RE.match(mac_u):
             raise ValueError("Invalid Bluetooth MAC address")
+        self.invalidate_bt_cache()
 
         with self._lock:
             pair_script = str(self.repo_dir / "scripts" / "pair-speaker.sh")
@@ -917,14 +1053,14 @@ class SurroundBackend:
         }
 
     def forget_mac(self, mac: str) -> Dict[str, Any]:
-        """Disconnect and remove a Bluetooth device by MAC, clearing any assigned slot."""
+        """Disconnect and remove a Bluetooth device by MAC across hci0 & hci1, clearing any assigned slot."""
         mac_u = mac.strip().upper()
         if not MAC_RE.match(mac_u):
             raise ValueError("Invalid Bluetooth MAC address")
+        self.invalidate_bt_cache()
 
         with self._lock:
-            self.runner(["bluetoothctl", "disconnect", mac_u])
-            self.runner(["bluetoothctl", "remove", mac_u])
+            self._remove_bt_device_all_adapters(mac_u)
             sp_cfg = self._read_config("speakers")
             updates: Dict[str, str] = {}
             for ch in CHANNELS:
@@ -943,17 +1079,17 @@ class SurroundBackend:
         return {"ok": True, "removed_mac": mac_u, "devices": self.list_bluetooth_devices(), "speakers": self.get_speaker_status()}
 
     def unpair_speaker(self, channel: str) -> Dict[str, Any]:
-        """Remove a speaker from config/speakers.local and BlueZ, then reload PipeWire."""
+        """Remove a speaker from config/speakers.local and BlueZ across hci0 & hci1, then reload PipeWire."""
         ch = channel.strip().upper()
         if ch not in CHANNELS:
             raise ValueError(f"channel must be one of {CHANNELS}")
+        self.invalidate_bt_cache()
 
         with self._lock:
             sp_cfg = self._read_config("speakers")
-            old_mac = sp_cfg.get(f"SPEAKER_{ch}_MAC", "").strip()
+            old_mac = sp_cfg.get(f"SPEAKER_{ch}_MAC", "").strip().upper()
             if old_mac:
-                self.runner(["bluetoothctl", "disconnect", old_mac])
-                self.runner(["bluetoothctl", "remove", old_mac])
+                self._remove_bt_device_all_adapters(old_mac)
 
             update_shell_kv(
                 self.config_dir / "speakers.local",
@@ -970,6 +1106,8 @@ class SurroundBackend:
 
     def identify_speaker(self, channel: str = "", mac: str = "") -> Dict[str, Any]:
         """Play a short identification chime ONLY to a single speaker (by channel OR by MAC)."""
+        if self.is_standby():
+            raise ValueError("System is off — tap Turn On first.")
         script = str(self.repo_dir / "scripts" / "identify-speaker.sh")
         if mac:
             mac_u = mac.strip().upper()
@@ -999,6 +1137,13 @@ class SurroundBackend:
 
     def play_sync_chirps(self) -> Dict[str, Any]:
         """Play the sample-locked 5-speaker acoustic calibration chirp sequence (FL, FR, RL, RR, FC)."""
+        if self.is_standby():
+            raise ValueError("System is off — tap Turn On first.")
+        if self.get_airplay_playing().get("playing"):
+            raise ValueError("Pause AirPlay playback before running Auto-Sync.")
+        settings = self.get_audio_settings()
+        if settings.get("master_muted") or int(settings.get("master_volume", 0)) < 10:
+            raise ValueError("Unmute and raise Master Volume to at least 15% before Auto-Sync.")
         sync_script = str(self.repo_dir / "scripts" / "sync-tools.py")
         if self._is_default_runner:
             subprocess.Popen(
@@ -1007,9 +1152,9 @@ class SurroundBackend:
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
-            return {"ok": True, "duration_s": 5.3}
+            return {"ok": True, "duration_s": 5.5}
         rc, out, err = self.runner([sys.executable, sync_script, "--chirp"])
-        return {"ok": rc == 0, "duration_s": 5.3, "output": (out + err).strip()}
+        return {"ok": rc == 0, "duration_s": 5.5, "output": (out + err).strip()}
 
     def analyze_sync_recording(self, pcm_b64: str, sample_rate: int, apply: bool = True) -> Dict[str, Any]:
         """Analyze a phone-mic 16-bit mono PCM recording and auto-apply tight per-speaker delays."""
@@ -1030,8 +1175,40 @@ class SurroundBackend:
             active_channels = [ch for ch in CHANNELS if speakers.get(ch, {}).get("configured")] or list(CHANNELS)
         current_delays = {ch: int(settings["speakers"][ch]["delay_ms"]) for ch in CHANNELS}
 
-        mod = self._load_sync_tools()
-        result = mod.analyze_phone_recording(pcm_bytes, sr, active_channels, current_delays)
+        # Run CPU-intensive correlation in a separate subprocess on Pi so web UI stays snappy (M6)
+        if self._is_default_runner:
+            req_path = self.runtime_dir / f"sync-analyze-{os.getpid()}-{int(time.time()*1000)}.json"
+            self.runtime_dir.mkdir(parents=True, exist_ok=True)
+            req_path.write_text(
+                json.dumps({
+                    "pcm_b64": pcm_b64,
+                    "sample_rate": sr,
+                    "active_channels": active_channels,
+                    "current_delays": current_delays,
+                }),
+                encoding="utf-8",
+            )
+            try:
+                proc = subprocess.run(
+                    [sys.executable, str(self.repo_dir / "scripts" / "sync-tools.py"), "--analyze-json", str(req_path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if proc.returncode != 0:
+                    msg = summarize_error(proc.stdout, proc.stderr, "Sync analysis failed")
+                    # Extract clean ValueError text from Python traceback if present
+                    m = re.search(r"ValueError:\s*(.+)$", proc.stderr, re.M)
+                    raise ValueError(m.group(1).strip() if m else msg)
+                result = json.loads(proc.stdout)
+            finally:
+                try:
+                    req_path.unlink()
+                except OSError:
+                    pass
+        else:
+            mod = self._load_sync_tools()
+            result = mod.analyze_phone_recording(pcm_bytes, sr, active_channels, current_delays)
 
         if apply and result.get("new_delays_ms"):
             payload = {"speakers": {ch: {"delay_ms": int(ms)} for ch, ms in result["new_delays_ms"].items()}}

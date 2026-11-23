@@ -28,6 +28,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
@@ -53,19 +54,49 @@ COOKIE_NAME = "airplay_surround_session"
 
 class SurroundHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
+    daemon_threads = True
 
     def __init__(
         self,
         server_address: Tuple[str, int],
         backend: SurroundBackend,
         static_dir: pathlib.Path = STATIC_DIR,
+        ssl_context: Optional[ssl.SSLContext] = None,
     ) -> None:
         super().__init__(server_address, SurroundRequestHandler)
         self.backend = backend
         self.static_dir = static_dir
+        self.ssl_context = ssl_context
         cfg = backend.get_web_config()
         self.lan_only = cfg.get("WEB_LAN_ONLY", "1") != "0"
         self.session_secret = cfg.get("WEB_SESSION_SECRET") or secrets.token_hex(32)
+        self._login_failures: Dict[str, list[float]] = {}
+        self._login_lock = threading.Lock()
+
+    def finish_request(self, request: Any, client_address: Any) -> None:
+        # Wrap TLS per-connection INSIDE the worker thread with a bounded timeout so a single
+        # stalled iOS certificate warning can NEVER block the HTTPS accept loop (H8).
+        request.settimeout(15.0)
+        if self.ssl_context is not None:
+            try:
+                request = self.ssl_context.wrap_socket(request, server_side=True)
+            except (ssl.SSLError, OSError):
+                return
+        super().finish_request(request, client_address)
+
+    def check_login_rate_limit(self, ip: str) -> bool:
+        now = time.time()
+        with self._login_lock:
+            hist = [t for t in self._login_failures.get(ip, []) if now - t < 60.0]
+            self._login_failures[ip] = hist
+            return len(hist) < 5
+
+    def record_login_failure(self, ip: str) -> None:
+        now = time.time()
+        with self._login_lock:
+            hist = [t for t in self._login_failures.get(ip, []) if now - t < 60.0]
+            hist.append(now)
+            self._login_failures[ip] = hist
 
     def pin_hash(self) -> str:
         return self.backend.get_web_config().get("WEB_PIN_HASH", "").strip()
@@ -150,8 +181,9 @@ class SurroundRequestHandler(BaseHTTPRequestHandler):
 
     def _serve_static(self, rel_path: str) -> None:
         clean = "index.html" if rel_path in ("", "/") else rel_path.lstrip("/")
-        target = (self.server.static_dir / clean).resolve()
-        if not str(target).startswith(str(self.server.static_dir.resolve())) or not target.is_file():
+        static_root = self.server.static_dir.resolve()
+        target = (static_root / clean).resolve()
+        if not target.is_relative_to(static_root) or not target.is_file():
             self._send_json({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
             return
         mime, _ = mimetypes.guess_type(str(target))
@@ -196,35 +228,68 @@ class SurroundRequestHandler(BaseHTTPRequestHandler):
 
         self._serve_static(path)
 
+    def _check_csrf(self) -> bool:
+        """Block cross-site form/text CSRF attacks by requiring JSON Content-Type and same-host/LAN Origin (H3)."""
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            self._send_json({"ok": False, "error": "Content-Type must be application/json"}, HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            parsed = urlparse(origin)
+            orig_host = (parsed.hostname or "").lower()
+            req_host = (self.headers.get("Host") or "").split(":", 1)[0].strip().lower()
+            if orig_host and req_host and orig_host != req_host and not is_lan_ip(orig_host):
+                self._send_json({"ok": False, "error": "Cross-origin request blocked"}, HTTPStatus.FORBIDDEN)
+                return False
+        return True
+
     def do_POST(self) -> None:
         if not self._check_lan():
+            return
+        if not self._check_csrf():
             return
         path = urlparse(self.path).path
 
         try:
-            max_len = 3_500_000 if path == "/api/sync/analyze" else 65536
+            max_len = 4_000_000 if path == "/api/sync/analyze" else 65536
             body = self._read_json_body(max_bytes=max_len)
         except Exception as exc:
             self._send_json({"ok": False, "error": f"Invalid JSON: {exc}"}, HTTPStatus.BAD_REQUEST)
             return
 
+        secure_attr = "; Secure" if self.server.ssl_context is not None else ""
+
         if path == "/api/auth/login":
+            client_ip = self.client_address[0]
+            if not self.server.check_login_rate_limit(client_ip):
+                self._send_json({"ok": False, "error": "Too many attempts — wait 60 seconds"}, HTTPStatus.TOO_MANY_REQUESTS)
+                return
             pin = str(body.get("pin", ""))
             if not verify_pin(pin, self.server.pin_hash()):
+                self.server.record_login_failure(client_ip)
                 self._send_json({"ok": False, "error": "Incorrect PIN"}, HTTPStatus.UNAUTHORIZED)
                 return
             token = self.server.make_session_token()
-            cookie = f"{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"
+            cookie = f"{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000{secure_attr}"
             self._send_json({"ok": True, "authenticated": True}, extra_headers={"Set-Cookie": cookie})
             return
 
         if path == "/api/auth/logout":
-            cookie = f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+            cookie = f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure_attr}"
             self._send_json({"ok": True, "authenticated": False}, extra_headers={"Set-Cookie": cookie})
             return
 
         if not self._is_authenticated():
             self._send_json({"ok": False, "error": "PIN required", "pin_required": True}, HTTPStatus.UNAUTHORIZED)
+            return
+
+        if path == "/api/power":
+            try:
+                res = self.server.backend.set_power(str(body.get("mode", "")))
+                self._send_json(res)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return
 
         if path == "/api/settings":
@@ -412,10 +477,9 @@ def main() -> int:
         cert_pair = ensure_self_signed_cert(pathlib.Path.home() / ".config" / "airplay-surround")
         if cert_pair:
             try:
-                https_server = SurroundHTTPServer((host, https_port), backend)
                 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                 ctx.load_cert_chain(certfile=str(cert_pair[0]), keyfile=str(cert_pair[1]))
-                https_server.socket = ctx.wrap_socket(https_server.socket, server_side=True)
+                https_server = SurroundHTTPServer((host, https_port), backend, ssl_context=ctx)
                 threading.Thread(target=https_server.serve_forever, daemon=True).start()
                 sys.stderr.write(f"[web] Companion HTTPS UI (for phone-mic sync) listening on https://{host}:{https_port}\n")
             except Exception as exc:

@@ -355,37 +355,74 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         code, res, _ = self._req("/api/action", method="POST", body={"action": "sync_clicks_stop"})
         self.assertEqual(code, 200)
 
-        # Synthetic 5-speaker phone-mic recording test with double-chirp FL anchor (verifies ±1 ms accuracy)
-        import array, importlib.util
+        # Synthetic 5-speaker phone-mic recording test with 220 Hz wake-up hum + double-chirp FL anchor (±1 ms)
+        import array, importlib.util, math
         spec = importlib.util.spec_from_file_location("sync_tools", str(REPO_DIR / "scripts" / "sync-tools.py"))
         sync_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sync_mod)
+        for sr in (48000, 44100):
+            chirp = sync_mod.generate_chirp(sr)
+            total = int(sr * 7.2)
+            rec = array.array("h", [int(400 * math.sin(2.0 * math.pi * 220.0 * i / sr)) for i in range(total)])
+            # Simulate realistic 1.35s startup delay + FL=0ms, FR=+10ms, RL=+30ms, RR=+20ms, FC=-90ms (Boom 2 faster!)
+            offsets = {"FL": 0, "FR": 10, "RL": 30, "RR": 20, "FC": -90}
+            t_anchor = 1.350
+            for dt_s in (0.0, sync_mod.ANCHOR_PAIR_GAP_S):
+                start = int((t_anchor + dt_s) * sr)
+                for j, val in enumerate(chirp):
+                    rec[start + j] = max(-32767, min(32767, rec[start + j] + int(val * 22000)))
+            for ch in ("FR", "RL", "RR", "FC"):
+                start = int((t_anchor + sync_mod.CHIRP_OFFSETS_S[ch] + offsets[ch] / 1000.0) * sr)
+                for j, val in enumerate(chirp):
+                    rec[start + j] = max(-32767, min(32767, rec[start + j] + int(val * 22000)))
+            res_sync = sync_mod.analyze_phone_recording(
+                rec.tobytes(), sr, list(sync_mod.CHIRP_ORDER), {c: 0 for c in sync_mod.CHIRP_ORDER}
+            )
+            self.assertTrue(res_sync["ok"])
+            self.assertEqual(res_sync["detected_count"], 5)
+            nd = res_sync["new_delays_ms"]
+            self.assertAlmostEqual(nd["RL"], 0, delta=2)
+            self.assertAlmostEqual(nd["FL"], 30, delta=2)
+            self.assertAlmostEqual(nd["FR"], 20, delta=2)
+            self.assertAlmostEqual(nd["RR"], 10, delta=2)
+            self.assertAlmostEqual(nd["FC"], 120, delta=2)
+
+        # C2: Missing FC MUST raise ValueError instead of partially applying mixed reference delays!
         sr = 48000
         chirp = sync_mod.generate_chirp(sr)
-        rec = array.array("h", [0] * int(sr * 6.4))
-        # Simulate realistic 1.35s startup delay + FL=0ms, FR=+10ms, RL=+30ms, RR=+20ms, FC=-90ms (Boom 2 faster!)
-        offsets = {"FL": 0, "FR": 10, "RL": 30, "RR": 20, "FC": -90}
-        t_anchor = 1.350
-        # Place FL double-chirp anchor (0.0s and +0.300s) + FR/RL/RR/FC
+        rec_miss = array.array("h", [0] * int(sr * 7.2))
         for dt_s in (0.0, sync_mod.ANCHOR_PAIR_GAP_S):
-            start = int((t_anchor + dt_s) * sr)
+            start = int((1.35 + dt_s) * sr)
             for j, val in enumerate(chirp):
-                rec[start + j] = int(val * 22000)
-        for ch in ("FR", "RL", "RR", "FC"):
-            start = int((t_anchor + sync_mod.CHIRP_OFFSETS_S[ch] + offsets[ch] / 1000.0) * sr)
+                rec_miss[start + j] = int(val * 22000)
+        for ch in ("FR", "RL", "RR"):
+            start = int((1.35 + sync_mod.CHIRP_OFFSETS_S[ch]) * sr)
             for j, val in enumerate(chirp):
-                rec[start + j] = int(val * 22000)
-        res_sync = sync_mod.analyze_phone_recording(
-            rec.tobytes(), sr, list(sync_mod.CHIRP_ORDER), {c: 0 for c in sync_mod.CHIRP_ORDER}
+                rec_miss[start + j] = int(val * 22000)
+        with self.assertRaises(ValueError) as ctx:
+            sync_mod.analyze_phone_recording(rec_miss.tobytes(), sr, list(sync_mod.CHIRP_ORDER))
+        self.assertIn("FC", str(ctx.exception))
+
+        # Power Standby / Wake API + Standby playback refusal + CSRF Content-Type guard (H3)
+        code, res, _ = self._req("/api/power", method="POST", body={"mode": "standby"})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["power"]["state"], "standby")
+        code, err, _ = self._req("/api/action", method="POST", body={"action": "demo_start"})
+        self.assertEqual(code, 400)
+        self.assertIn("Turn On", err["error"])
+        code, res, _ = self._req("/api/power", method="POST", body={"mode": "on"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/action",
+            data=b'{"action":"reboot"}',
+            method="POST",
+            headers={"Content-Type": "text/plain"},
         )
-        self.assertTrue(res_sync["ok"])
-        self.assertEqual(res_sync["detected_count"], 5)
-        nd = res_sync["new_delays_ms"]
-        self.assertAlmostEqual(nd["RL"], 0, delta=2)
-        self.assertAlmostEqual(nd["FL"], 30, delta=2)
-        self.assertAlmostEqual(nd["FR"], 20, delta=2)
-        self.assertAlmostEqual(nd["RR"], 10, delta=2)
-        self.assertAlmostEqual(nd["FC"], 120, delta=2)
+        with self.assertRaises(urllib.error.HTTPError) as http_ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(http_ctx.exception.code, 415)
 
 
 if __name__ == "__main__":

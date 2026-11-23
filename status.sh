@@ -10,6 +10,7 @@ load_configs
 
 log_section "System"
 printf 'Host:      %s (%s)\n' "$(hostname)" "$(hostname -I 2>/dev/null | awk '{print $1}')"
+printf 'Power:     %s\n' "$(is_standby && echo 'standby (off)' || echo 'on')"
 printf 'Uptime:    %s\n' "$(uptime -p 2>/dev/null || uptime)"
 if command -v vcgencmd >/dev/null 2>&1; then
   printf 'SoC:       %s, %s\n' "$(vcgencmd measure_temp 2>/dev/null || echo n/a)" "$(vcgencmd get_throttled 2>/dev/null || echo n/a)"
@@ -19,27 +20,29 @@ log_section "Services"
 for svc in bluetooth avahi-daemon nqptp; do
   printf '  [sys ] %-35s %s\n' "${svc}.service" "$(systemctl is-active "${svc}.service" 2>/dev/null || echo inactive)"
 done
-for usvc in pipewire pipewire-pulse wireplumber airplay-surround-bt-reconnect.timer airplay-surround-shairport airplay-surround-web; do
+for usvc in pipewire pipewire-pulse wireplumber filter-chain airplay-surround-bt-reconnect.timer airplay-surround-shairport airplay-surround-web; do
   unit="$usvc"
   [[ "$unit" == *.* ]] || unit="${unit}.service"
   printf '  [user] %-35s %s\n' "$unit" "$(systemctl --user is-active "$unit" 2>/dev/null || echo inactive)"
 done
 
 log_section "Bluetooth Speakers"
-for ch in FL FR RL RR; do
+for ch in FL FR FC RL RR; do
   mac_var="SPEAKER_${ch}_MAC"
+  adp_var="SPEAKER_${ch}_ADAPTER"
   delay_var="DELAY_${ch}_MS"
   trim_var="TRIM_${ch}_DB"
   mac="${!mac_var:-}"
+  adapter="${!adp_var:-hci0}"
   if [[ -z "$mac" ]]; then
     printf '  %-2s  (unconfigured)\n' "$ch"
     continue
   fi
   conn="disconnected"
-  if bluetoothctl info "$mac" 2>/dev/null | grep -q 'Connected: yes'; then
+  if bt_device_info "$mac" "$adapter" 2>/dev/null | grep -q 'Connected: yes'; then
     conn="connected"
   fi
-  printf '  %-2s  %-17s  %-12s  delay=%3sms  trim=%+5sdB\n' "$ch" "$mac" "$conn" "${!delay_var:-0}" "${!trim_var:-0.0}"
+  printf '  %-2s  %-17s  (%s)  %-12s  delay=%3sms  trim=%+5sdB\n' "$ch" "$mac" "$adapter" "$conn" "${!delay_var:-0}" "${!trim_var:-0.0}"
 done
 
 log_section "AirPlay & Audio"

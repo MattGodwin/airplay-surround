@@ -1015,3 +1015,63 @@ input[type="range"]::-moz-range-thumb {
   background: var(--accent);
   transition: width 0.35s linear;
 }
+
+/* ==================== POWER BUTTON, STANDBY BANNER & SHEET ==================== */
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-shrink: 0;
+}
+
+.power-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border-hi);
+  color: var(--ok);
+  cursor: pointer;
+}
+
+.power-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.power-btn.is-standby {
+  color: var(--accent);
+  border-color: rgba(229, 154, 60, 0.45);
+  background: var(--accent-dim);
+}
+
+.power-btn.is-busy {
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.standby-banner {
+  border-color: rgba(229, 154, 60, 0.42);
+  background: var(--surface);
+}
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(8, 10, 13, 0.76);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: var(--s4) var(--s4) calc(var(--s4) + env(safe-area-inset-bottom));
+}
+
+.power-sheet {
+  width: 100%;
+  max-width: 520px;
+  border-color: var(--border-hi);
+}

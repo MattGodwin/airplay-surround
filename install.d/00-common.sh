@@ -11,6 +11,13 @@ _AIRPLAY_SURROUND_COMMON_LOADED=1
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 CONFIG_DIR="${REPO_DIR}/config"
 STATE_RUNTIME_DIR="/run/user/$(id -u)/airplay-surround"
+STATE_PERSIST_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/airplay-surround"
+POWER_STATE_FILE="${STATE_PERSIST_DIR}/power.state"
+
+# Return 0 if system is currently in persistent standby mode
+is_standby() {
+  [[ -f "$POWER_STATE_FILE" ]] && [[ "$(tr -d '[:space:]' < "$POWER_STATE_FILE" 2>/dev/null || echo on)" == "standby" ]]
+}
 
 # Ensure /usr/sbin and /sbin are on PATH (Debian non-root SSH omits sbin for ufw/rfkill/hciconfig)
 export PATH="${PATH}:/usr/local/sbin:/usr/sbin:/sbin"
@@ -119,10 +126,16 @@ is_on_ethernet() {
   [[ "$dev" == eth* || "$dev" == en* ]]
 }
 
-# Convert dB (float) to linear gain (0.00 to 2.00)
-db_to_linear() {
+# Convert dB (float <= 0) to linear gain (strictly clamped <= 1.0000 so no channel ever exceeds Master Volume)
+db_to_linear_clamped() {
   local db="$1"
-  python3 -c "import math,sys; db=float(sys.argv[1]); print(f'{max(0.0, min(2.0, 10**(db/20.0))):.4f}')" "$db"
+  python3 -c "import sys; db=min(0.0, float(sys.argv[1])); print(f'{max(0.0, min(1.0, 10**(db/20.0))):.5f}')" "$db"
+}
+
+# Convert dB (float <= 0) to wpctl cubic volume argument (clamped <= 1.0000)
+db_to_wpctl_cubic() {
+  local db="$1"
+  python3 -c "import sys; db=min(0.0, float(sys.argv[1])); print(f'{max(0.0, min(1.0, 10**(db/60.0))):.4f}')" "$db"
 }
 
 # Rear preset to dB offset

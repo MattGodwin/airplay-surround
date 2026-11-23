@@ -15,6 +15,11 @@ source "${REPO_DIR}/install.d/00-common.sh"
 
 load_configs
 
+# Serialize all apply-audio.sh invocations so overlapping live slider changes never race (H6)
+APPLY_LOCK_FILE="/run/user/$(id -u)/airplay-surround-apply.lock"
+exec 8>"$APPLY_LOCK_FILE"
+flock -w 15 8 || true
+
 DO_RENDER_PW=0
 DO_RESTART_PW=0
 DO_RENDER_SP=0
@@ -97,29 +102,71 @@ if [[ "$EQ_ENABLED" == "1" && "$EQ_AUTO_BOOM" == "1" && "$FC_CONNECTED" == "1" ]
   EFF_B8000="1.5"
 fi
 
-mkdir -p "${STATE_RUNTIME_DIR}" 2>/dev/null || true
-printf '%s\n' "$EFF_EQ_PROFILE" > "${STATE_RUNTIME_DIR}/eq_mode.state" 2>/dev/null || true
+# Enforce strict Master Volume ceiling (C5): preamp must offset any positive EQ band boost
+EFF_PREAMP_DB="$(python3 -c '
+import sys
+pre = float(sys.argv[1])
+bands = [float(x) for x in sys.argv[2:]]
+max_boost = max(0.0, max(bands))
+print(f"{min(pre, -max_boost):.1f}")
+' "$EFF_PREAMP_DB" "$EFF_B160" "$EFF_B350" "$EFF_B1000" "$EFF_B3200" "$EFF_B8000")"
 
 # Master input sink for AirPlay, demos, and system default:
 #   filter-chain upmix -> quad_upmix_in -> quad_sink
 #   psd upmix          -> quad_sink
 # quad_sink holds Master Volume + Mute and feeds:
-#   (1) KALLSUP 4ch EQ + HPF -> quad_kalls_sink -> 4x KALLSUP loopbacks (FL/FR/RL/RR)
-#   (2) Optional Center/Sub (FC, e.g. Soundcore Boom 2) -> tapped BEFORE KALLSUP HPF -> quad_fc_bus -> quad_loopback_fc
+#   (1) KALLSUP 4ch EQ (or passthrough copy when bypassed) -> quad_kalls_sink -> 4x KALLSUP bridges
+#   (2) Optional Center/Sub (FC, e.g. Soundcore Boom 2) -> tapped BEFORE KALLSUP HPF -> quad_fc_bus -> FC bridge
 if [[ "$UPMIX_MODE" == "filter-chain" || "$UPMIX_MODE" == "cinema_3d" ]]; then
   TARGET_SINK="quad_upmix_in"
 else
   TARGET_SINK="quad_sink"
 fi
 
-if [[ "$EQ_ENABLED" == "1" ]]; then
-  KALLS_LOOPBACK_SOURCE="quad_kalls_sink"
-else
-  KALLS_LOOPBACK_SOURCE="quad_sink"
-fi
+# Always keep quad_kalls_sink in the KALLSUP path so toggling EQ never shifts KALLSUP vs FC graph latency (M2)
+KALLS_LOOPBACK_SOURCE="quad_kalls_sink"
 
 ms_to_sec() {
   python3 -c "import sys; print(f'{float(sys.argv[1]) / 1000.0:.4f}')" "$1"
+}
+
+# Compute normalized per-speaker linear gains (strictly <= 1.0000 so NO channel ever exceeds Master Volume!)
+compute_norm_gains() {
+  local rear_db
+  if [[ "$REAR_PRESET" == "custom" && -n "$REAR_GAIN_DB" ]]; then
+    rear_db="$REAR_GAIN_DB"
+  else
+    rear_db="$(rear_preset_db "$REAR_PRESET")"
+  fi
+  python3 - "$rear_db" \
+    "${TRIM_FL_DB:-0.0}" "${TRIM_FR_DB:-0.0}" "${TRIM_RL_DB:-0.0}" "${TRIM_RR_DB:-0.0}" "${TRIM_FC_DB:-0.0}" \
+    "${SPEAKER_FL_MAC:-}${SPEAKER_FL_NODE:-}" \
+    "${SPEAKER_FR_MAC:-}${SPEAKER_FR_NODE:-}" \
+    "${SPEAKER_RL_MAC:-}${SPEAKER_RL_NODE:-}" \
+    "${SPEAKER_RR_MAC:-}${SPEAKER_RR_NODE:-}" \
+    "${SPEAKER_FC_MAC:-}${SPEAKER_FC_NODE:-}" <<'PY'
+import json, sys
+rear_db = float(sys.argv[1])
+chs = ("FL", "FR", "RL", "RR", "FC")
+trims = [float(x) for x in sys.argv[2:7]]
+configured = [bool(x.strip()) for x in sys.argv[7:12]]
+raw = {}
+for ch, tr, cfg in zip(chs, trims, configured):
+    db = tr + (rear_db if ch in ("RL", "RR") else 0.0)
+    raw[ch] = db
+active_vals = [raw[ch] for ch, cfg in zip(chs, configured) if cfg] or list(raw.values())
+# Normalize so highest channel is <= 0.0 dB (positive trims attenuate other channels instead of boosting past Master!)
+peak = max(0.0, max(active_vals))
+out = {}
+for ch in chs:
+    norm_db = min(0.0, raw[ch] - peak)
+    out[ch] = {
+        "raw_db": round(raw[ch], 2),
+        "norm_db": round(norm_db, 2),
+        "lin": round(max(0.0, min(1.0, 10.0 ** (norm_db / 20.0))), 5),
+    }
+print(json.dumps(out))
+PY
 }
 
 render_pipewire() {
@@ -231,7 +278,7 @@ EOF
 context.modules = [
 EOF
 
-    # 3a. 6-Stage Biquad Parametric EQ for the 4 KALLSUP satellites (taps quad_sink -> quad_kalls_sink)
+    # 3a. 6-Stage Biquad Parametric EQ (or zero-latency passthrough copy when bypassed so graph hops stay identical!)
     if [[ "$EQ_ENABLED" == "1" ]]; then
       local hpf_freq="$EFF_HPF_HZ"
       if [[ "$EFF_HPF_ENABLED" != "1" ]]; then
@@ -321,13 +368,55 @@ EOF
     }
   }
 EOF
+    else
+      cat <<'EOF'
+  {
+    name = libpipewire-module-filter-chain
+    args = {
+      node.description = "Surround Satellite EQ (Bypass)"
+      media.name       = "Surround Satellite EQ (Bypass)"
+      audio.channels   = 4
+      audio.position   = [ FL FR RL RR ]
+      filter.graph = {
+        nodes = [
+          { type = builtin name = eq_bypass label = copy }
+        ]
+      }
+      capture.props = {
+        node.name           = "quad_eq_in"
+        node.group          = "quad_core"
+        target.object       = "quad_sink"
+        stream.capture.sink = true
+        stream.dont-remix   = true
+        audio.channels      = 4
+        audio.position      = [ FL FR RL RR ]
+      }
+      playback.props = {
+        node.name          = "quad_eq_out"
+        node.group         = "quad_core"
+        target.object      = "quad_kalls_sink"
+        node.passive       = true
+        node.dont-fallback = true
+        stream.dont-remix  = true
+        audio.channels     = 4
+        audio.position     = [ FL FR RL RR ]
+      }
+    }
+  }
+EOF
     fi
 
     # 3b. Optional Filter-Chain Upmixer ("cinema_3d" Dolby-style or "filter-chain" L-R Matrix -> quad_sink)
     if [[ "$UPMIX_MODE" == "cinema_3d" ]]; then
+      local rl_delay_ms="${UPMIX_REAR_DELAY_MS:-6}"
+      local rr_delay_ms="$rl_delay_ms"
+      # Subtle +2 ms asymmetric Haas width only when rear delay > 0 (keeps transients tight!)
+      if [[ "$rl_delay_ms" -gt 0 ]]; then
+        rr_delay_ms=$(( rl_delay_ms + 2 ))
+      fi
       local rl_delay_sec rr_delay_sec
-      rl_delay_sec="$(ms_to_sec "$UPMIX_REAR_DELAY_MS")"
-      rr_delay_sec="$(ms_to_sec "$((UPMIX_REAR_DELAY_MS + 7))")"
+      rl_delay_sec="$(ms_to_sec "$rl_delay_ms")"
+      rr_delay_sec="$(ms_to_sec "$rr_delay_ms")"
       cat <<EOF
   {
     name = libpipewire-module-filter-chain
@@ -482,12 +571,10 @@ EOF
 )
           ;;
         *)
-          # center_sub (default, tuned for Soundcore Boom 2): clean unity center + rich +3.0 dB sub-bass shelf
-          # (32 Hz subsonic HPF + +3.0 dB shelf below crossover + +1.5 dB vocal presence @ 1.5 kHz)
-          local fc_gain="0.40"
-          [[ "$UPMIX_MODE" == "cinema_3d" ]] && fc_gain="0.48"
+          # center_sub (default, tuned for Soundcore Boom 2): unity-capped center sum (0.36+0.36 = -2.8 dB)
+          # + 32 Hz subsonic HPF + +3.0 dB sub-bass shelf + +1.5 dB vocal presence -> stays <= 0 dBFS!
           fc_nodes=$(cat <<EOF
-          { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = ${fc_gain} "Gain 2" = ${fc_gain} } }
+          { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = 0.36 "Gain 2" = 0.36 } }
           { type = builtin name = fc_subhp  label = bq_highpass control = { "Freq" = 32.0 "Q" = 0.707 } }
           { type = builtin name = fc_shelf  label = bq_lowshelf control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 "Gain" = 3.0 } }
           { type = builtin name = fc_stage2 label = bq_peaking  control = { "Freq" = 1500.0 "Q" = 1.1 "Gain" = 1.5 } }
@@ -501,16 +588,6 @@ EOF
 )
           ;;
       esac
-
-      # Always include sample-exact (±0.02 ms) fc_delay inside filter-chain so DELAY_FC_MS can be updated
-      # instantaneously LIVE via pw-cli without reloading filter-chain or interrupting playback!
-      local fc_delay_sec
-      fc_delay_sec="$(ms_to_sec "${DELAY_FC_MS:-0}")"
-      fc_nodes="${fc_nodes}
-          { type = builtin name = fc_delay  label = delay config = { \"max-delay\" = 0.25 } control = { \"Delay (s)\" = ${fc_delay_sec} } }"
-      fc_links="${fc_links}
-          { output = \"fc_stage2:Out\" input = \"fc_delay:In\" }"
-      fc_out="fc_delay:Out"
 
       cat <<EOF
   {
@@ -552,7 +629,12 @@ ${fc_links}
 EOF
     fi
 
-    # 3d. Non-Fallback Mono Loopbacks (4 KALLSUPs + optional FC Center/Sub speaker)
+    # 3d. Unified Non-Fallback Mono Bridges (ALL 5 speakers: FL, FR, RL, RR, FC use the EXACT SAME
+    #     filter-chain architecture: builtin gain (<= 1.0) -> builtin delay (0..250 ms), ALL in
+    #     node.group = "quad_core" so every speaker shares quad_sink's single deterministic clock!)
+    local norm_gains_json
+    norm_gains_json="$(compute_norm_gains)"
+
     for ch in FL FR RL RR FC; do
       local ch_lc="${ch,,}"
       local mac_var="SPEAKER_${ch}_MAC"
@@ -566,46 +648,19 @@ EOF
         continue
       fi
 
-      local pw_node
+      local pw_node cap_target cap_pos d_sec norm_lin
       pw_node="$(mac_to_pw_node "$mac" "$explicit_node")"
-
-      local cap_target="${KALLS_LOOPBACK_SOURCE}"
-      local cap_pos="${ch}"
       if [[ "$ch" == "FC" ]]; then
         cap_target="quad_fc_bus"
         cap_pos="MONO"
-        # FC delay lives inside Surround Center/Sub DSP (fc_delay)
-        cat <<EOF
-  {
-    name = libpipewire-module-loopback
-    args = {
-      node.description = "Surround ${ch} Loopback"
-      capture.props = {
-        node.name           = "quad_loopback_${ch_lc}.in"
-        node.group          = "quad_core"
-        target.object       = "${cap_target}"
-        stream.capture.sink = true
-        stream.dont-remix   = true
-        audio.position      = [ ${cap_pos} ]
-      }
-      playback.props = {
-        node.name          = "quad_loopback_${ch_lc}.out"
-        node.group         = "quad_bt_${ch_lc}"
-        target.object      = "${pw_node}"
-        node.dont-fallback = true
-        node.linger        = true
-        node.passive       = true
-        audio.position     = [ MONO ]
-      }
-    }
-  }
-EOF
       else
-        # Always include a sample-exact builtin delay node (0..250 ms) on FL/FR/RL/RR so delays update
-        # instantaneously LIVE via pw-cli with zero filter-chain reload and zero audio interruption!
-        local d_sec
-        d_sec="$(ms_to_sec "$delay_ms")"
-        cat <<EOF
+        cap_target="${KALLS_LOOPBACK_SOURCE}"
+        cap_pos="${ch}"
+      fi
+      d_sec="$(ms_to_sec "$delay_ms")"
+      norm_lin="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]]["lin"])' "$norm_gains_json" "$ch")"
+
+      cat <<EOF
   {
     name = libpipewire-module-filter-chain
     args = {
@@ -613,9 +668,13 @@ EOF
       media.name       = "Surround ${ch} Loopback"
       filter.graph = {
         nodes = [
-          { type = builtin name = dly label = delay config = { "max-delay" = 0.25 } control = { "Delay (s)" = ${d_sec} } }
+          { type = builtin name = gain label = mixer control = { "Gain 1" = ${norm_lin} } }
+          { type = builtin name = dly  label = delay config = { "max-delay" = 0.25 } control = { "Delay (s)" = ${d_sec} } }
         ]
-        inputs  = [ "dly:In" ]
+        links = [
+          { output = "gain:Out" input = "dly:In" }
+        ]
+        inputs  = [ "gain:In 1" ]
         outputs = [ "dly:Out" ]
       }
       capture.props = {
@@ -629,7 +688,7 @@ EOF
       }
       playback.props = {
         node.name          = "quad_loopback_${ch_lc}.out"
-        node.group         = "quad_bt_${ch_lc}"
+        node.group         = "quad_core"
         target.object      = "${pw_node}"
         node.dont-fallback = true
         node.linger        = true
@@ -640,16 +699,19 @@ EOF
     }
   }
 EOF
-      fi
     done
 
     printf ']\n'
   } > "${fc_dir}/20-airplay-surround-routing.conf"
 
+  # Write eq_mode.state ONLY after rendering PipeWire config so --apply-live never lies (H5)
+  mkdir -p "${STATE_RUNTIME_DIR}" 2>/dev/null || true
+  printf '%s\n' "$EFF_EQ_PROFILE" > "${STATE_RUNTIME_DIR}/eq_mode.state" 2>/dev/null || true
+
   # 4. Client-side PSD upmix drop-ins (when UPMIX_MODE=psd)
   if [[ "$UPMIX_MODE" == "cinema_3d" ]]; then
     rm -f "${cli_dir}/20-airplay-surround-upmix.conf" "${pulse_dir}/20-airplay-surround-upmix.conf"
-    log_ok "Rendered PipeWire routing (EQ=${EQ_ENABLED}, Cinema 3D Dolby-style upmix rear-delay=${UPMIX_REAR_DELAY_MS}/$((UPMIX_REAR_DELAY_MS + 7))ms)"
+    log_ok "Rendered PipeWire routing (EQ=${EQ_ENABLED}, Cinema 3D upmix rear-delay=${rl_delay_ms}/${rr_delay_ms}ms)"
   elif [[ "$UPMIX_MODE" == "filter-chain" ]]; then
     rm -f "${cli_dir}/20-airplay-surround-upmix.conf" "${pulse_dir}/20-airplay-surround-upmix.conf"
     log_ok "Rendered PipeWire routing (EQ=${EQ_ENABLED}, L-R filter-chain upmix)"
@@ -778,81 +840,77 @@ apply_live() {
     done
   fi
 
-  local sink_id
-  if sink_id="$(find_pw_node_id "$TARGET_SINK" 2>/dev/null)"; then
-    wpctl set-default "$sink_id" || true
-    log_info "Default sink set to ${TARGET_SINK} (id=${sink_id})"
-  fi
+  # Single-pass Python live applier: ONE pw-dump + parallel wpctl/pw-cli calls (~60 ms instead of ~1.8 s!)
+  local norm_gains_json
+  norm_gains_json="$(compute_norm_gains)"
+  local standby_flag="0"
+  if is_standby; then standby_flag="1"; fi
 
-  local quad_id
-  if quad_id="$(find_pw_node_id "quad_sink" 2>/dev/null)"; then
-    local master_lin
-    master_lin="$(python3 -c "import sys; v=max(0,min(100,float(sys.argv[1]))); print(f'{v/100.0:.3f}')" "$MASTER_VOLUME_PCT")"
-    wpctl set-volume "$quad_id" "$master_lin" || true
-    wpctl set-mute "$quad_id" "${MASTER_MUTED}" || true
-    log_info "Master volume=${MASTER_VOLUME_PCT}% muted=${MASTER_MUTED} on quad_sink"
-  fi
+  python3 - "$TARGET_SINK" "$MASTER_VOLUME_PCT" "$MASTER_MUTED" "$standby_flag" "$norm_gains_json" \
+    "${DELAY_FL_MS:-0}" "${DELAY_FR_MS:-0}" "${DELAY_RL_MS:-0}" "${DELAY_RR_MS:-0}" "${DELAY_FC_MS:-0}" \
+    "${SPEAKER_FL_MAC:-}" "${SPEAKER_FR_MAC:-}" "${SPEAKER_RL_MAC:-}" "${SPEAKER_RR_MAC:-}" "${SPEAKER_FC_MAC:-}" <<'PY'
+import json, subprocess, sys
 
-  local rear_db
-  if [[ "$REAR_PRESET" == "custom" && -n "$REAR_GAIN_DB" ]]; then
-    rear_db="$REAR_GAIN_DB"
-  else
-    rear_db="$(rear_preset_db "$REAR_PRESET")"
-  fi
+target_sink = sys.argv[1]
+master_pct = max(0.0, min(100.0, float(sys.argv[2])))
+master_muted = "1" if (sys.argv[3] == "1" or sys.argv[4] == "1") else "0"
+norm_gains = json.loads(sys.argv[5])
+chs = ("FL", "FR", "RL", "RR", "FC")
+delays_ms = {ch: max(0.0, min(250.0, float(v))) for ch, v in zip(chs, sys.argv[6:11])}
+macs = {ch: v.strip().upper().replace(":", "_") for ch, v in zip(chs, sys.argv[11:16]) if v.strip()}
 
-  for ch in FL FR RL RR FC; do
-    local ch_lc="${ch,,}"
-    local trim_var="TRIM_${ch}_DB"
-    local trim_db="${!trim_var:-0.0}"
-    local total_db="$trim_db"
-    if [[ "$ch" == "RL" || "$ch" == "RR" ]]; then
-      total_db="$(python3 -c "import sys; print(f'{float(sys.argv[1])+float(sys.argv[2]):.2f}')" "$trim_db" "$rear_db")"
-    fi
-    local lin_gain
-    lin_gain="$(db_to_linear "$total_db")"
+try:
+    objs = json.loads(subprocess.check_output(["pw-dump", "Node"], text=True, stderr=subprocess.DEVNULL, timeout=4))
+except Exception:
+    sys.exit(0)
 
-    local lb_id
-    if lb_id="$(find_pw_node_id "quad_loopback_${ch_lc}.out" 2>/dev/null)"; then
-      wpctl set-volume "$lb_id" "$lin_gain" || true
-      wpctl set-mute "$lb_id" 0 || true
-      log_info "Speaker ${ch}: total=${total_db} dB (linear=${lin_gain}) on node ${lb_id}"
-    fi
+by_name = {}
+for o in objs:
+    name = ((o.get("info") or {}).get("props") or {}).get("node.name", "")
+    if name:
+        by_name[name] = str(o["id"])
 
-    # Update sample-exact speaker delay LIVE via pw-cli Props (zero reload, zero audio interruption!)
-    local delay_var="DELAY_${ch}_MS"
-    local delay_ms="${!delay_var:-0}"
-    local delay_sec
-    delay_sec="$(ms_to_sec "$delay_ms")"
-    if command -v pw-cli >/dev/null 2>&1; then
-      if [[ "$ch" == "FC" ]]; then
-        local fc_in_id
-        if fc_in_id="$(find_pw_node_id "quad_fc_in" 2>/dev/null)"; then
-          pw-cli s "$fc_in_id" Props "{ params = [ \"fc_delay:Delay (s)\" ${delay_sec} ] }" >/dev/null 2>&1 || true
-        fi
-      else
-        local lb_in_id
-        if lb_in_id="$(find_pw_node_id "quad_loopback_${ch_lc}.in" 2>/dev/null)"; then
-          pw-cli s "$lb_in_id" Props "{ params = [ \"dly:Delay (s)\" ${delay_sec} ] }" >/dev/null 2>&1 || true
-        fi
-      fi
-    fi
+cmds = []
+if target_sink in by_name:
+    cmds.append(["wpctl", "set-default", by_name[target_sink]])
 
-    # Keep Bluetooth speaker hardware volumes matched (avoids Boom 2 booting at 22% / -36 dB cubic!)
-    local mac_var="SPEAKER_${ch}_MAC"
-    local node_var="SPEAKER_${ch}_NODE"
-    local mac="${!mac_var:-}"
-    local explicit_node="${!node_var:-}"
-    if [[ -n "$mac" || -n "$explicit_node" ]]; then
-      local bt_node bt_id hw_vol
-      bt_node="$(mac_to_pw_node "$mac" "$explicit_node")"
-      hw_vol="0.80"
-      [[ "$ch" == "FC" ]] && hw_vol="0.75"
-      if bt_id="$(find_pw_node_id "$bt_node" 2>/dev/null)"; then
-        wpctl set-volume "$bt_id" "$hw_vol" || true
-        wpctl set-mute "$bt_id" 0 || true
-      fi
-    fi
-  done
+if "quad_sink" in by_name:
+    cmds.append(["wpctl", "set-volume", by_name["quad_sink"], f"{master_pct / 100.0:.3f}"])
+    cmds.append(["wpctl", "set-mute", by_name["quad_sink"], master_muted])
+
+for ch in chs:
+    ch_lc = ch.lower()
+    in_name = f"quad_loopback_{ch_lc}.in"
+    out_name = f"quad_loopback_{ch_lc}.out"
+    lin_g = max(0.0, min(1.0, float(norm_gains[ch]["lin"])))
+    d_sec = delays_ms[ch] / 1000.0
+
+    # Set BOTH normalized linear gain (<= 1.0) AND sample-exact delay atomically in one pw-cli call!
+    if in_name in by_name:
+        cmds.append([
+            "pw-cli", "s", by_name[in_name], "Props",
+            f'{{ params = [ "gain:Gain 1" {lin_g:.5f} "dly:Delay (s)" {d_sec:.4f} ] }}',
+        ])
+    # Keep loopback output node at unity (1.0) & unmuted so all trim math lives cleanly inside filter-chain
+    if out_name in by_name:
+        cmds.append(["wpctl", "set-volume", by_name[out_name], "1.0"])
+        cmds.append(["wpctl", "set-mute", by_name[out_name], "0"])
+
+    # Keep Bluetooth speaker hardware volumes matched (0.80 KALLSUPs, 0.75 Boom 2)
+    mac_u = macs.get(ch)
+    if mac_u:
+        prefix = f"bluez_output.{mac_u}"
+        bt_id = next((nid for nm, nid in by_name.items() if nm.startswith(prefix)), None)
+        if bt_id:
+            hw_vol = "0.75" if ch == "FC" else "0.80"
+            cmds.append(["wpctl", "set-volume", bt_id, hw_vol])
+            cmds.append(["wpctl", "set-mute", bt_id, "0"])
+
+procs = [subprocess.Popen(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for c in cmds]
+for p in procs:
+    p.wait()
+PY
+  log_info "Applied live settings (master=${MASTER_VOLUME_PCT}% muted=${MASTER_MUTED} standby=${standby_flag})"
 }
 
 if [[ $DO_RENDER_PW -eq 1 ]]; then

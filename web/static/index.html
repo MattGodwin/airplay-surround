@@ -21,11 +21,32 @@
         <h1 id="airplay-title">Surround Speakers</h1>
         <p class="subtitle" id="host-meta">pi5-surround.local</p>
       </div>
-      <div class="status-chip" id="airplay-pill">
-        <span class="status-dot"></span>
-        <span id="airplay-state">Idle</span>
+      <div class="topbar-actions">
+        <div class="status-chip" id="airplay-pill">
+          <span class="status-dot"></span>
+          <span id="airplay-state">Idle</span>
+        </div>
+        <button type="button" id="power-btn" class="power-btn is-on" aria-label="Power &amp; Standby" title="Turn system off or shut down">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg>
+        </button>
       </div>
     </header>
+
+    <!-- Standby / Power Transition Banner -->
+    <section id="standby-card" class="card standby-banner hidden">
+      <div class="card-head">
+        <h2 id="standby-title">System Off</h2>
+        <span class="meta-mono accent-text" id="standby-phase">Standby</span>
+      </div>
+      <p id="standby-detail" class="help-text">All speakers are disconnected so they can power down. AirPlay is paused.</p>
+      <div class="demo-progress hidden" id="standby-progress-wrap" aria-hidden="true">
+        <div id="standby-progress-fill" class="demo-progress-fill"></div>
+      </div>
+      <div class="two-col">
+        <button type="button" id="standby-wake-btn" class="btn primary">Turn On System</button>
+        <button type="button" id="standby-more-btn" class="btn">Power Options</button>
+      </div>
+    </section>
 
     <!-- PIN Gate -->
     <section id="pin-gate" class="card hidden">
@@ -479,15 +500,39 @@
         <!-- Receiver Actions -->
         <article class="card">
           <div class="card-head">
-            <h2>System</h2>
+            <h2>System &amp; Power</h2>
           </div>
           <div class="two-col">
             <button type="button" class="btn" data-action="reconnect">Reconnect BT</button>
             <button type="button" class="btn" data-action="restart_audio">Restart Audio</button>
           </div>
-          <button type="button" class="btn danger full-w mt-12" data-action="reboot">Reboot Raspberry Pi</button>
+          <button type="button" id="sys-standby-btn" class="btn full-w mt-12">Turn Off Speakers (Standby)</button>
+          <div class="two-col mt-12">
+            <button type="button" class="btn danger" data-action="reboot">Restart Pi</button>
+            <button type="button" class="btn danger" data-action="shutdown">Shut Down Pi</button>
+          </div>
         </article>
       </section>
+    </div>
+
+    <!-- Power Control Bottom Sheet -->
+    <div id="power-sheet" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="power-sheet-title">
+      <div class="power-sheet card">
+        <div class="card-head">
+          <h2 id="power-sheet-title">Power</h2>
+          <button type="button" id="power-sheet-close" class="btn sm">Close</button>
+        </div>
+        <p id="power-sheet-desc" class="help-text">Standby disconnects all 5 speakers so they power down and stops AirPlay. You can wake the system back up anytime from this page.</p>
+        <div class="stack-8">
+          <button type="button" id="sheet-standby-btn" class="btn primary full-w">Turn Off System (Standby)</button>
+          <button type="button" id="sheet-wake-btn" class="btn primary full-w hidden">Turn On System</button>
+          <div class="two-col mt-12">
+            <button type="button" id="sheet-reboot-btn" class="btn danger">Restart Pi</button>
+            <button type="button" id="sheet-shutdown-btn" class="btn danger">Shut Down Pi</button>
+          </div>
+          <p class="note-box mt-12">Shut Down powers off the Raspberry Pi cleanly (safe to unplug after ~15 s; press the Pi 5 power button to turn it back on).</p>
+        </div>
+      </div>
     </div>
 
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>

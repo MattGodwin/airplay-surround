@@ -171,8 +171,8 @@ SPA_OVERRIDE_DIR="/usr/local/lib/airplay-surround-spa"
 SPA_SBC_SO="${SPA_OVERRIDE_DIR}/bluez5/libspa-codec-bluez5-sbc.so"
 SPA_VER_STAMP="${SPA_OVERRIDE_DIR}/.pw-version"
 
-if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" != "${PW_UPSTREAM_VER}-mono17-2dh3" ]]; then
-  log_info "Building multi-SBC SPA plugin for PipeWire ${PW_UPSTREAM_VER} (Mono bitpool 17, 1:1 2-DH3 353B packets)..."
+if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" != "${PW_UPSTREAM_VER}-mono17-48k-2dh3" ]]; then
+  log_info "Building multi-SBC SPA plugin for PipeWire ${PW_UPSTREAM_VER} (48kHz Mono bitpool 17, 1:1 2-DH3 353B packets)..."
   if ! dpkg -s libsbc-dev >/dev/null 2>&1 || ! dpkg -s libspa-0.2-dev >/dev/null 2>&1; then
     sudo apt-get update -qq
     sudo apt-get install -y -qq libsbc-dev libspa-0.2-dev
@@ -184,7 +184,7 @@ if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" 
   done
   printf '#pragma once\n#define HAVE_DBUS 1\n' > "${SBC_BUILD_DIR}/config.h"
   python3 - "${SBC_BUILD_DIR}/a2dp-codec-sbc.c" <<'PY'
-import pathlib, sys
+import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 src = p.read_text(encoding="utf-8")
 # Cap mono default bitpool to 17 (~126 kbps mono = ~252 kbps stereo equiv, 42 B/frame)
@@ -195,6 +195,18 @@ src = src.replace("return xq ? 43 : 32;", "return xq ? 43 : 17;")
 if "this->mtu = mtu;" not in src:
     raise SystemExit("Unexpected a2dp-codec-sbc.c mtu assignment")
 src = src.replace("this->mtu = mtu;", "this->mtu = (mtu > 355) ? 355 : mtu;", 1)
+# Lock advertised A2DP capabilities to 48 kHz + MONO only so remote-initiated reconnects (e.g. Boom 2)
+# can NEVER negotiate 44.1 kHz stereo SBC and break latency/airtime alignment!
+src = re.sub(
+    r'\.frequency\s*=\s*SBC_SAMPLING_FREQ_48000\s*\|\s*SBC_SAMPLING_FREQ_44100\s*\|\s*SBC_SAMPLING_FREQ_32000\s*\|\s*SBC_SAMPLING_FREQ_16000',
+    '.frequency = SBC_SAMPLING_FREQ_48000',
+    src,
+)
+src = re.sub(
+    r'\.channel_mode\s*=\s*SBC_CHANNEL_MODE_MONO\s*\|\s*SBC_CHANNEL_MODE_DUAL_CHANNEL\s*\|\s*SBC_CHANNEL_MODE_STEREO\s*\|\s*SBC_CHANNEL_MODE_JOINT_STEREO',
+    '.channel_mode = SBC_CHANNEL_MODE_MONO',
+    src,
+)
 target = 'MEDIA_CODEC_EXPORT_DEF(\n\t"sbc",\n\t&a2dp_codec_sbc,\n\t&a2dp_codec_sbc_xq\n);'
 if target not in src:
     raise SystemExit("Unexpected a2dp-codec-sbc.c export block")
@@ -250,9 +262,9 @@ PY
     $(pkg-config --libs sbc) -lm
   sudo install -d "${SPA_OVERRIDE_DIR}/bluez5"
   sudo install -m 0644 "${SBC_BUILD_DIR}/libspa-codec-bluez5-sbc.so" "$SPA_SBC_SO"
-  printf '%s\n' "${PW_UPSTREAM_VER}-mono17-2dh3" | sudo tee "$SPA_VER_STAMP" >/dev/null
+  printf '%s\n' "${PW_UPSTREAM_VER}-mono17-48k-2dh3" | sudo tee "$SPA_VER_STAMP" >/dev/null
   rm -rf "$SBC_BUILD_DIR"
-  log_ok "Built and installed ${SPA_SBC_SO} (PipeWire ${PW_UPSTREAM_VER}, mono17 1:1 2-DH3)"
+  log_ok "Built and installed ${SPA_SBC_SO} (PipeWire ${PW_UPSTREAM_VER}, 48kHz mono17 1:1 2-DH3)"
 else
   log_ok "Multi-SBC SPA plugin already installed for PipeWire ${PW_UPSTREAM_VER}"
 fi
@@ -284,22 +296,8 @@ if lsusb 2>/dev/null | grep -qi '0b05:17cb'; then
   fi
 fi
 sudo rfkill unblock bluetooth 2>/dev/null || true
-for hci in /sys/class/bluetooth/hci*; do
-  [[ -e "$hci" ]] || continue
-  hci_name="$(basename "$hci")"
-  sudo hciconfig "$hci_name" up 2>/dev/null || true
-  sudo hciconfig "$hci_name" lp NONE 2>/dev/null || true
-  sudo hciconfig "$hci_name" lm CENTRAL,ACCEPT 2>/dev/null || true
-  sudo btmgmt -i "$hci_name" fast-conn off >/dev/null 2>&1 || true
-done
-
-# When dual adapters (hci0 + hci1) are co-located on the Pi, partition the 79 Bluetooth 2.4 GHz
-# channels into two non-overlapping halves with a 4 MHz guard band (hci0: ch 0-37, hci1: ch 41-78)
-# so the two radios never blind each other during simultaneous 5-speaker A2DP streaming.
-if [[ -e /sys/class/bluetooth/hci0 && -e /sys/class/bluetooth/hci1 ]]; then
-  sudo hcitool -i hci0 cmd 0x03 0x003f 0xff 0xff 0xff 0xff 0x3f 0x00 0x00 0x00 0x00 0x00 >/dev/null 2>&1 || true
-  sudo hcitool -i hci1 cmd 0x03 0x003f 0x00 0x00 0x00 0x00 0x00 0xfe 0xff 0xff 0xff 0x7f >/dev/null 2>&1 || true
-fi
+chmod +x "${REPO_DIR}/scripts/bt-adapter-tune.sh" "${REPO_DIR}/scripts/power.sh" "${REPO_DIR}/scripts/bt-reconnect.sh" "${REPO_DIR}/scripts/pair-speaker.sh" "${REPO_DIR}/scripts/identify-speaker.sh" "${REPO_DIR}/scripts/bt-stress-test.sh"
+"${REPO_DIR}/scripts/bt-adapter-tune.sh" || true
 
 # Grant realtime scheduling priority to PipeWire / WirePlumber / filter-chain audio threads
 sudo tee /etc/security/limits.d/95-airplay-surround-rt.conf >/dev/null <<EOF

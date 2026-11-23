@@ -29,6 +29,36 @@
   let eqBandsInitialized = false;
   let demoState = { running: false, elapsed_s: 0, duration_s: 85, segment: "" };
   let demoTickTimer = null;
+  let powerState = { state: "on", phase: "ready", progress: 100, detail: "" };
+  let powerPollTimer = null;
+  let refreshInFlight = false;
+  let confirmTimers = {};
+  const activeInputs = new Set();
+
+  function escapeHtml(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function isControlBusy(el) {
+    return Boolean(el && (document.activeElement === el || activeInputs.has(el.id)));
+  }
+
+  function trackControlDrag(el) {
+    if (!el || !el.id) return;
+    const markStart = () => activeInputs.add(el.id);
+    const markEnd = () => setTimeout(() => activeInputs.delete(el.id), 350);
+    el.addEventListener("pointerdown", markStart);
+    el.addEventListener("touchstart", markStart, { passive: true });
+    el.addEventListener("pointerup", markEnd);
+    el.addEventListener("pointercancel", markEnd);
+    el.addEventListener("touchend", markEnd);
+    el.addEventListener("change", markEnd);
+  }
 
   const DEMO_SEGMENTS = [
     [0, 10, "Corner chimes"],
@@ -286,11 +316,11 @@
     $("insp-beep-btn").disabled = !sp.connected;
     $("insp-pair-btn").textContent = sp.configured ? "Replace" : "Pair";
 
-    if (document.activeElement !== $("insp-trim")) {
+    if (!isControlBusy($("insp-trim"))) {
       $("insp-trim").value = sp.trim_db;
       $("insp-trim-val").textContent = `${sp.trim_db >= 0 ? "+" : ""}${Number(sp.trim_db).toFixed(1)} dB`;
     }
-    if (document.activeElement !== $("insp-delay")) {
+    if (!isControlBusy($("insp-delay"))) {
       $("insp-delay").value = sp.delay_ms;
       $("insp-delay-val").textContent = `${sp.delay_ms} ms`;
     }
@@ -595,6 +625,7 @@
       root.appendChild(row);
 
       const trimInput = $(`trim-${ch}`);
+      trackControlDrag(trimInput);
       trimInput.addEventListener("input", () => {
         const val = Number(trimInput.value);
         $(`trim-val-${ch}`).textContent = `${val >= 0 ? "+" : ""}${val.toFixed(1)} dB`;
@@ -604,6 +635,7 @@
       });
 
       const delayInput = $(`delay-${ch}`);
+      trackControlDrag(delayInput);
       delayInput.addEventListener("input", () => {
         const ms = Number(delayInput.value);
         $(`delay-val-${ch}`).textContent = `${ms} ms`;
@@ -621,12 +653,12 @@
       const sp = speakers[ch];
       if (!sp) return;
       const dEl = $(`delay-${ch}`);
-      if (dEl && document.activeElement !== dEl) {
+      if (dEl && !isControlBusy(dEl)) {
         dEl.value = sp.delay_ms;
         $(`delay-val-${ch}`).textContent = `${sp.delay_ms} ms`;
       }
       const tEl = $(`trim-${ch}`);
-      if (tEl && document.activeElement !== tEl) {
+      if (tEl && !isControlBusy(tEl)) {
         tEl.value = sp.trim_db;
         $(`trim-val-${ch}`).textContent = `${sp.trim_db >= 0 ? "+" : ""}${Number(sp.trim_db).toFixed(1)} dB`;
       }
@@ -655,11 +687,14 @@
     let stream = null;
     let audioCtx = null;
     try {
+      // Create & resume AudioContext synchronously inside click gesture so iOS Safari never leaves it suspended (H7)
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioCtx();
+      if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      audioCtx = new AudioCtx();
       if (audioCtx.state === "suspended") await audioCtx.resume();
       const sampleRate = audioCtx.sampleRate || 48000;
       const source = audioCtx.createMediaStreamSource(stream);
@@ -674,10 +709,11 @@
       proc.connect(zeroGain);
       zeroGain.connect(audioCtx.destination);
 
-      // Let iOS mic stream settle briefly before firing the Pi's 5-chirp probe
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      // Let iOS mic stream settle briefly before firing the Pi's 5.45s 5-chirp probe
+      await new Promise((resolve) => setTimeout(resolve, 350));
       await api("/api/sync/chirp", { method: "POST", body: JSON.stringify({}) });
-      await new Promise((resolve) => setTimeout(resolve, 6900));
+      // Record 7.9s after chirp start (~8.25s total) to comfortably cover startup + 5.45s probe + BT latency (H7)
+      await new Promise((resolve) => setTimeout(resolve, 7900));
 
       zeroGain.disconnect();
       proc.disconnect();
@@ -692,6 +728,9 @@
 
       // Flatten Float32 chunks to Int16 PCM and base64-encode
       const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
+      if (totalLen < sampleRate * 6.0) {
+        throw new Error("Microphone captured too little audio — check Safari mic permissions and retry.");
+      }
       const pcm = new Int16Array(totalLen);
       let off = 0;
       for (const c of chunks) {
@@ -758,28 +797,31 @@
       const row = document.createElement("div");
       row.className = `bt-item ${dev.connected ? "connected" : ""}`;
       const statusText = dev.connected ? "Connected" : (dev.paired ? "Paired (offline)" : "New");
-      const title = dev.is_kallsup ? `${dev.name} · ${dev.short_id || dev.mac.slice(-5)}` : dev.name;
+      const rawTitle = dev.is_kallsup ? `${dev.name} · ${dev.short_id || dev.mac.slice(-5)}` : dev.name;
+      const safeTitle = escapeHtml(rawTitle);
+      const safeMac = escapeHtml(dev.mac);
 
       row.innerHTML = `
         <div class="bt-item-head">
           <div class="bt-info">
-            <div class="bt-name">${title}</div>
-            <div class="bt-mac">${dev.mac} · ${statusText}</div>
+            <div class="bt-name">${safeTitle}</div>
+            <div class="bt-mac">${safeMac} · ${statusText}</div>
           </div>
           <div class="btn-group">
             ${dev.connected
-              ? `<button type="button" class="btn sm" data-beep-mac="${dev.mac}">Beep</button>`
-              : `<button type="button" class="btn sm primary" data-connect-mac="${dev.mac}">Connect</button>`
+              ? `<button type="button" class="btn sm" data-beep-mac="${safeMac}">Beep</button>`
+              : `<button type="button" class="btn sm primary" data-connect-mac="${safeMac}">Connect</button>`
             }
-            <button type="button" class="btn sm danger" data-forget-mac="${dev.mac}" title="Remove from Bluetooth">×</button>
+            <button type="button" class="btn sm danger" data-forget-mac="${safeMac}" title="Remove from Bluetooth">×</button>
           </div>
         </div>
         ${dev.connected ? `
         <div class="bt-slot-row" role="group" aria-label="Assign speaker position">
-          ${CHANNELS.map((ch) => `<button type="button" class="bt-slot-btn ${dev.assigned_channel === ch ? "active" : ""}" data-assign-mac="${dev.mac}" data-assign-ch="${ch}">${ch}</button>`).join("")}
+          ${CHANNELS.map((ch) => `<button type="button" class="bt-slot-btn ${dev.assigned_channel === ch ? "active" : ""}" data-assign-mac="${safeMac}" data-assign-ch="${ch}">${ch}</button>`).join("")}
         </div>` : ""}
       `;
 
+      const title = rawTitle;
       const connBtn = row.querySelector("[data-connect-mac]");
       if (connBtn) {
         connBtn.addEventListener("click", async () => {
@@ -860,22 +902,131 @@
     });
   }
 
+  function renderPower(power) {
+    if (power) powerState = { ...powerState, ...power };
+    const st = powerState.state || "on";
+    const isOff = st === "standby";
+    const isBusy = st === "waking" || st === "shutdown" || st === "rebooting" || (isOff && powerState.phase && powerState.phase !== "idle" && powerState.phase !== "ready");
+
+    const pBtn = $("power-btn");
+    if (pBtn) {
+      pBtn.classList.toggle("is-on", st === "on" && !isBusy);
+      pBtn.classList.toggle("is-standby", isOff);
+      pBtn.classList.toggle("is-busy", isBusy);
+      pBtn.title = isOff ? "System is off — tap to turn on" : "Turn system off or shut down";
+    }
+
+    const banner = $("standby-card");
+    if (banner) {
+      const showBanner = st !== "on";
+      banner.classList.toggle("hidden", !showBanner);
+      if (showBanner) {
+        const titles = {
+          standby: "System Off",
+          waking: "Turning System On...",
+          shutdown: "Shutting Down Pi...",
+          rebooting: "Rebooting Pi...",
+        };
+        $("standby-title").textContent = titles[st] || "System Off";
+        $("standby-phase").textContent = isBusy ? `${powerState.progress || 0}%` : "Standby";
+        $("standby-detail").textContent = powerState.detail || "All speakers are disconnected so they can power down. AirPlay is paused.";
+        const progWrap = $("standby-progress-wrap");
+        const progFill = $("standby-progress-fill");
+        if (progWrap && progFill) {
+          progWrap.classList.toggle("hidden", !isBusy);
+          progFill.style.width = `${Math.max(5, Math.min(100, powerState.progress || 0))}%`;
+        }
+        const wakeBtn = $("standby-wake-btn");
+        if (wakeBtn) {
+          wakeBtn.disabled = isBusy;
+          wakeBtn.textContent = st === "waking" ? "Turning On..." : "Turn On System";
+        }
+      }
+    }
+
+    if ($("sheet-standby-btn")) $("sheet-standby-btn").classList.toggle("hidden", isOff);
+    if ($("sheet-wake-btn")) $("sheet-wake-btn").classList.toggle("hidden", !isOff);
+    if ($("sys-standby-btn")) {
+      $("sys-standby-btn").textContent = isOff ? "Turn On System" : "Turn Off Speakers (Standby)";
+    }
+
+    // Poll faster during active power transitions so progress feels snappy
+    clearTimeout(powerPollTimer);
+    if (isBusy) {
+      powerPollTimer = setTimeout(() => refresh(), 1200);
+    }
+  }
+
+  function openPowerSheet(open) {
+    const sheet = $("power-sheet");
+    if (!sheet) return;
+    sheet.classList.toggle("hidden", !open);
+    // Reset any two-tap confirmations when opening/closing
+    ["sheet-reboot-btn", "sheet-shutdown-btn"].forEach((id) => {
+      const b = $(id);
+      if (b && b.dataset.defaultLabel) {
+        b.textContent = b.dataset.defaultLabel;
+        delete b.dataset.armed;
+      }
+      clearTimeout(confirmTimers[id]);
+    });
+  }
+
+  async function triggerPower(mode) {
+    try {
+      const res = await api("/api/power", { method: "POST", body: JSON.stringify({ mode }) });
+      if (res.power) renderPower(res.power);
+      openPowerSheet(false);
+      const msgs = {
+        standby: "Turning off — disconnecting speakers...",
+        on: "Turning on — waking speakers...",
+        shutdown: "Shutting down Raspberry Pi...",
+        reboot: "Rebooting Raspberry Pi...",
+      };
+      showToast(msgs[mode] || "Done");
+      setTimeout(() => refresh(), 1200);
+    } catch (err) {
+      showToast(`Power error: ${err.message}`);
+    }
+  }
+
+  function twoTapConfirm(btn, armedText, onConfirm) {
+    if (!btn.dataset.defaultLabel) btn.dataset.defaultLabel = btn.textContent;
+    if (btn.dataset.armed === "1") {
+      clearTimeout(confirmTimers[btn.id]);
+      btn.textContent = btn.dataset.defaultLabel;
+      delete btn.dataset.armed;
+      onConfirm();
+      return;
+    }
+    btn.dataset.armed = "1";
+    btn.textContent = armedText;
+    clearTimeout(confirmTimers[btn.id]);
+    confirmTimers[btn.id] = setTimeout(() => {
+      btn.textContent = btn.dataset.defaultLabel;
+      delete btn.dataset.armed;
+    }, 4000);
+  }
+
   function renderStatus(data) {
     state = data;
     const s = data.settings;
+    if (data.power) renderPower(data.power);
 
     $("airplay-title").textContent = s.airplay_name || "Surround Speakers";
     $("host-meta").textContent = `${data.hostname}.local`;
 
     const pill = $("airplay-pill");
-    const playing = Boolean(data.airplay && data.airplay.playing);
+    const isStandby = (data.power && data.power.state === "standby");
+    const playing = Boolean(!isStandby && data.airplay && data.airplay.playing);
     pill.classList.toggle("playing", playing);
-    $("airplay-state").textContent = playing ? "Playing" : "Idle";
+    $("airplay-state").textContent = isStandby ? "Off" : (playing ? "Playing" : "Idle");
 
-    if (document.activeElement !== $("master-volume")) {
+    if (!isControlBusy($("master-volume"))) {
       $("master-volume").value = s.master_volume;
       $("master-volume-val").textContent = s.master_muted ? "Muted" : `${s.master_volume}%`;
-      const dbEst = s.master_volume <= 0 ? "-∞" : (20 * Math.log10(s.master_volume / 100)).toFixed(1);
+      // PipeWire uses cubic volume mapping: 20*log10((v/100)^3) = 60*log10(v/100)
+      const dbEst = s.master_volume <= 0 ? "-∞" : (60 * Math.log10(s.master_volume / 100)).toFixed(1);
       $("master-db-val").textContent = `${dbEst} dB`;
     }
     $("mute-btn").textContent = s.master_muted ? "Unmute" : "Mute";
@@ -884,7 +1035,7 @@
     document.querySelectorAll("[data-rear]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.rear === s.rear_preset);
     });
-    if (document.activeElement !== $("rear-gain-slider")) {
+    if (!isControlBusy($("rear-gain-slider"))) {
       $("rear-gain-slider").value = s.rear_gain_db;
       $("rear-gain-val").textContent = `${s.rear_gain_db >= 0 ? "+" : ""}${Number(s.rear_gain_db).toFixed(1)} dB`;
     }
@@ -899,33 +1050,33 @@
     document.querySelectorAll("[data-fc-mode]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.fcMode === (s.fc_mode || "center_sub"));
     });
-    if ($("fc-crossover") && document.activeElement !== $("fc-crossover")) {
+    if ($("fc-crossover") && !isControlBusy($("fc-crossover"))) {
       const fchz = s.fc_crossover_hz || 130;
       $("fc-crossover").value = fchz;
       $("fc-crossover-val").textContent = `${fchz} Hz`;
     }
-    if ($("fc-trim") && document.activeElement !== $("fc-trim")) {
+    if ($("fc-trim") && !isControlBusy($("fc-trim"))) {
       const ft = Number((s.speakers && s.speakers.FC && s.speakers.FC.trim_db) || 0);
       $("fc-trim").value = ft;
       $("fc-trim-val").textContent = `${ft >= 0 ? "+" : ""}${ft.toFixed(1)} dB`;
     }
 
     if (s.room) {
-      if (document.activeElement !== $("room-width")) {
+      if (!isControlBusy($("room-width"))) {
         $("room-width").value = s.room.width_m;
         $("room-width-val").textContent = `${s.room.width_m.toFixed(1)} m`;
       }
-      if (document.activeElement !== $("room-length")) {
+      if (!isControlBusy($("room-length"))) {
         $("room-length").value = s.room.length_m;
         $("room-length-val").textContent = `${s.room.length_m.toFixed(1)} m`;
       }
-      if (document.activeElement !== $("seat-depth")) {
+      if (!isControlBusy($("seat-depth"))) {
         $("seat-depth").value = s.room.seat_depth_pct;
         $("seat-depth-val").textContent = `${s.room.seat_depth_pct}%`;
       }
     }
 
-    if (document.activeElement !== $("lipsync")) {
+    if (!isControlBusy($("lipsync"))) {
       $("lipsync").value = s.lipsync_offset_ms;
       updateSyncViz(s.lipsync_offset_ms);
     }
@@ -1008,12 +1159,16 @@
   }
 
   async function refresh() {
+    if (refreshInFlight) return;
+    refreshInFlight = true;
     try {
       const data = await api("/api/status");
       showPinGate(false);
       renderStatus(data);
     } catch (_) {
       // Handled by api()
+    } finally {
+      refreshInFlight = false;
     }
   }
 
@@ -1060,7 +1215,7 @@
       const clamped = Math.max(0, Math.min(100, Math.round(v)));
       $("master-volume").value = clamped;
       $("master-volume-val").textContent = `${clamped}%`;
-      $("master-db-val").textContent = `${clamped <= 0 ? "-∞" : (20 * Math.log10(clamped / 100)).toFixed(1)} dB`;
+      $("master-db-val").textContent = `${clamped <= 0 ? "-∞" : (60 * Math.log10(clamped / 100)).toFixed(1)} dB`;
       if (state) {
         state.settings.master_volume = clamped;
         state.settings.master_muted = false;
@@ -1123,6 +1278,7 @@
 
     $("calc-room-delays-btn").addEventListener("click", () => {
       if (!state) return;
+      if (!window.confirm("Replace your current Bluetooth-calibrated delays with geometry-only room distance delays?")) return;
       const tofs = {};
       CHANNELS.forEach((ch) => { tofs[ch] = computeSpeakerDistance(ch, state.settings.room).tofMs; });
       const maxTof = Math.max(...Object.values(tofs));
@@ -1323,21 +1479,58 @@
       }
     });
 
+    // Power button, standby banner & power bottom sheet
+    if ($("power-btn")) $("power-btn").addEventListener("click", () => openPowerSheet(true));
+    if ($("standby-more-btn")) $("standby-more-btn").addEventListener("click", () => openPowerSheet(true));
+    if ($("power-sheet-close")) $("power-sheet-close").addEventListener("click", () => openPowerSheet(false));
+    if ($("power-sheet")) {
+      $("power-sheet").addEventListener("click", (e) => {
+        if (e.target === $("power-sheet")) openPowerSheet(false);
+      });
+    }
+    if ($("sheet-standby-btn")) $("sheet-standby-btn").addEventListener("click", () => triggerPower("standby"));
+    if ($("sheet-wake-btn")) $("sheet-wake-btn").addEventListener("click", () => triggerPower("on"));
+    if ($("standby-wake-btn")) $("standby-wake-btn").addEventListener("click", () => triggerPower("on"));
+    if ($("sys-standby-btn")) {
+      $("sys-standby-btn").addEventListener("click", () => {
+        triggerPower(powerState.state === "standby" ? "on" : "standby");
+      });
+    }
+    if ($("sheet-reboot-btn")) {
+      $("sheet-reboot-btn").addEventListener("click", (e) => {
+        twoTapConfirm(e.currentTarget, "Tap again to Restart Pi", () => triggerPower("reboot"));
+      });
+    }
+    if ($("sheet-shutdown-btn")) {
+      $("sheet-shutdown-btn").addEventListener("click", (e) => {
+        twoTapConfirm(e.currentTarget, "Tap again to Shut Down Pi", () => triggerPower("shutdown"));
+      });
+    }
+
+    // Track touch/pointer drags on all range inputs so iOS Safari never snaps sliders mid-drag (M5)
+    document.querySelectorAll('input[type="range"]').forEach(trackControlDrag);
+
     document.querySelectorAll("[data-action]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const action = btn.dataset.action;
-        if (action === "reboot" && !window.confirm("Reboot the Raspberry Pi now?")) return;
+        if (action === "reboot") {
+          twoTapConfirm(btn, "Tap again to Restart Pi", () => triggerPower("reboot"));
+          return;
+        }
+        if (action === "shutdown") {
+          twoTapConfirm(btn, "Tap again to Shut Down Pi", () => triggerPower("shutdown"));
+          return;
+        }
         btn.disabled = true;
         try {
           await api("/api/action", { method: "POST", body: JSON.stringify({ action }) });
           const labels = {
             reconnect: "Reconnecting speakers...",
             restart_audio: "Audio restarted",
-            test_sweep: "Played 4-channel test",
-            reboot: "Rebooting Pi...",
+            test_sweep: "Played speaker chime sweep",
           };
           showToast(labels[action] || "Done");
-          if (action !== "reboot") setTimeout(refresh, 1500);
+          setTimeout(refresh, 1500);
         } catch (err) {
           showToast(`Failed: ${err.message}`);
         } finally {
@@ -1360,8 +1553,15 @@
       $("host-meta").textContent = `Offline (${err.message})`;
     }
     setInterval(() => {
-      if ($("pin-gate").classList.contains("hidden")) refresh();
+      if (document.visibilityState !== "hidden" && $("pin-gate").classList.contains("hidden")) {
+        refresh();
+      }
     }, 5000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && $("pin-gate").classList.contains("hidden")) {
+        refresh();
+      }
+    });
   }
 
   boot();

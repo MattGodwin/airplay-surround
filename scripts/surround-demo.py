@@ -294,11 +294,11 @@ def play_demo() -> int:
     )
 
     try:
-        child = subprocess.Popen(["pw-play", f"--target={quad_target}", str(QUAD_WAV)])
+        child = subprocess.Popen(["pw-play", f"--target={quad_target}", "--channel-map=FL,FR,RL,RR", str(QUAD_WAV)])
         if child.wait() != 0:
             return 1
         time.sleep(0.8)
-        child = subprocess.Popen(["pw-play", f"--target={stereo_target}", str(STEREO_WAV)])
+        child = subprocess.Popen(["pw-play", f"--target={stereo_target}", "--channel-map=FL,FR", str(STEREO_WAV)])
         return child.wait()
     finally:
         cleanup()

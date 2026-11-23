@@ -1,11 +1,12 @@
 [Unit]
-Description=AirPlay Surround — Apply default sink, volume, and speaker trims
-After=pipewire.service wireplumber.service
-Wants=pipewire.service wireplumber.service
+Description=AirPlay Surround — Restore power state and apply live PipeWire audio settings
+After=pipewire.service wireplumber.service filter-chain.service
+Wants=pipewire.service wireplumber.service filter-chain.service
 
 [Service]
 Type=oneshot
-ExecStartPre=/bin/sleep 3
+ExecStartPre=/bin/sleep 2
+ExecStart=@REPO_DIR@/scripts/power.sh restore
 ExecStart=@REPO_DIR@/scripts/apply-audio.sh --apply-live
 RemainAfterExit=yes
 
