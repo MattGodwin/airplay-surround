@@ -189,8 +189,8 @@
           </div>
         </article>
 
-        <!-- Center Front / Sub (Soundcore Boom 2) -->
-        <article class="card">
+        <!-- Center Front / Sub (Optional — shown only when FC is paired) -->
+        <article id="fc-room-card" class="card hidden">
           <div class="card-head">
             <h2>Center / Sub</h2>
             <span class="meta-mono" id="fc-status-badge">Optional</span>
@@ -291,8 +291,8 @@
             </svg>
             <div class="eq-legend">
               <span class="legend-item"><i class="swatch accent"></i>KALLSUPs</span>
-              <span class="legend-item"><i class="swatch ok"></i>Boom 2</span>
-              <span class="legend-item"><i class="swatch muted"></i>LR4 Xover</span>
+              <span id="eq-legend-boom" class="legend-item hidden"><i class="swatch ok"></i>Boom 2</span>
+              <span class="legend-item"><i class="swatch muted"></i>LR4 HPF</span>
               <label class="check-inline">
                 <input type="checkbox" id="eq-show-ghost" checked />
                 Raw cube
@@ -301,7 +301,7 @@
           </div>
 
           <div class="bar-between mt-12">
-            <label class="check-inline" title="Automatically track KALLSUP 24 dB/oct LR4 high-pass to match Boom 2 crossover while keeping your EQ bands active">
+            <label id="eq-auto-boom-wrap" class="check-inline hidden" title="Automatically track KALLSUP 24 dB/oct LR4 high-pass to match Boom 2 crossover while keeping your EQ bands active">
               <input type="checkbox" id="eq-auto-boom" checked />
               Auto Boom 2 Crossover
             </label>
@@ -327,8 +327,8 @@
           </form>
         </article>
 
-        <!-- Boom 2 Dedicated Sub-Bass & Center Voice EQ -->
-        <article class="card">
+        <!-- Boom 2 Dedicated Sub-Bass & Center Voice EQ (shown only when FC is paired) -->
+        <article id="eq-boom-card" class="card hidden">
           <div class="card-head">
             <h2>Boom 2 Sub &amp; Center</h2>
             <span class="meta-mono" id="eq-boom-badge">LR4 · 130 Hz</span>
@@ -460,10 +460,11 @@
             <button type="button" id="sync-clicks-stop-btn" class="btn">Stop Clicks</button>
           </div>
           <div class="four-col mt-12">
-            <button type="button" class="btn sm" data-sync-click="all">All 5</button>
-            <button type="button" class="btn sm" data-sync-click="fl-fc">FL + FC</button>
+            <button type="button" id="sync-click-all-btn" class="btn sm" data-sync-click="all">All 4</button>
+            <button type="button" id="sync-click-fc-btn" class="btn sm hidden" data-sync-click="fl-fc">FL + FC</button>
             <button type="button" class="btn sm" data-sync-click="fl-fr">FL + FR</button>
             <button type="button" class="btn sm" data-sync-click="fl-rl">FL + RL</button>
+            <button type="button" id="sync-click-rr-btn" class="btn sm" data-sync-click="fl-rr">FL + RR</button>
           </div>
         </article>
 

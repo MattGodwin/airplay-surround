@@ -54,11 +54,11 @@ EQ_PRESETS: Dict[str, Dict[str, Any]] = {
     "kallsup_cinema": {
         "name": "KALLSUP Cinema",
         "tag": "Recommended",
-        "description": "24 dB/oct LR4 crossover hands bass cleanly to Boom 2, scoops the KALLSUP cube's boxy 1 kHz & harsh 3.2 kHz shout (-5 dB), warms lower mids, and restores crisp 8 kHz air.",
+        "description": "Tuned for 4x IKEA KALLSUP quad surround: 90 Hz LR4 excursion guard with +3 dB upper-bass punch, +2 dB vocal warmth, -5 dB de-harsh scoop at 3.2 kHz, and crisp +3 dB air.",
         "hpf_enabled": True,
-        "hpf_hz": 105,
+        "hpf_hz": 90,
         "preamp_db": -3.0,
-        "bands": {"160": 1.5, "350": 1.5, "1000": -2.0, "3200": -5.0, "8000": 3.0},
+        "bands": {"160": 3.0, "350": 2.0, "1000": -1.5, "3200": -5.0, "8000": 3.0},
     },
     "kallsup_music": {
         "name": "Hi-Fi Music",

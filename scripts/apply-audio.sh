@@ -417,6 +417,15 @@ EOF
       local rl_delay_sec rr_delay_sec
       rl_delay_sec="$(ms_to_sec "$rl_delay_ms")"
       rr_delay_sec="$(ms_to_sec "$rr_delay_ms")"
+      # Front stage & rear HPF adapt automatically to 4.0 Quad vs 5.0 (with Boom 2 center/sub):
+      #   - Pure 4.0 Quad: rock-solid phantom center (0.96*L - 0.03*R) and fuller 100 Hz rear warmth
+      #   - With FC center/sub: wider front stage (0.88*L - 0.10*R) and 130 Hz rear HPF
+      local front_main="0.96" front_cross="-0.03" rear_hp_hz="100.0"
+      if [[ -n "${SPEAKER_FC_MAC:-}" || -n "${SPEAKER_FC_NODE:-}" ]]; then
+        front_main="0.88"
+        front_cross="-0.10"
+        rear_hp_hz="130.0"
+      fi
       cat <<EOF
   {
     name = libpipewire-module-filter-chain
@@ -427,16 +436,16 @@ EOF
         nodes = [
           { type = builtin name = in_l       label = copy }
           { type = builtin name = in_r       label = copy }
-          # Subtle front stereo widening (0.88*L - 0.10*R) expands stage wider than screen while Boom 2 anchors center
-          { type = builtin name = front_fl   label = mixer       control = { "Gain 1" = 0.88 "Gain 2" = -0.10 } }
-          { type = builtin name = front_fr   label = mixer       control = { "Gain 1" = -0.10 "Gain 2" = 0.88 } }
+          # Front stereo stage: locked phantom center in 4.0 Quad, wider stage when physical center (FC) is active
+          { type = builtin name = front_fl   label = mixer       control = { "Gain 1" = ${front_main} "Gain 2" = ${front_cross} } }
+          { type = builtin name = front_fr   label = mixer       control = { "Gain 1" = ${front_cross} "Gain 2" = ${front_main} } }
           # Side-dominant surround extraction (0.72*L - 0.28*R): full 1.0 stereo surround separation while keeping
           # a gentle -7 dB rear fill on mono/centered dialogue so KALLSUP Class-D rear amps never fall asleep!
           { type = builtin name = diff_rl    label = mixer       control = { "Gain 1" = 0.72 "Gain 2" = -0.28 } }
           { type = builtin name = diff_rr    label = mixer       control = { "Gain 1" = -0.28 "Gain 2" = 0.72 } }
-          # Cinema rear spectral contour (130 Hz - 6.8 kHz) hides rear box localization & keeps sub anchored up front
-          { type = builtin name = rear_hp_rl label = bq_highpass control = { "Freq" = 130.0 "Q" = 0.707 } }
-          { type = builtin name = rear_hp_rr label = bq_highpass control = { "Freq" = 130.0 "Q" = 0.707 } }
+          # Cinema rear spectral contour hides rear box localization & keeps vocals anchored up front
+          { type = builtin name = rear_hp_rl label = bq_highpass control = { "Freq" = ${rear_hp_hz} "Q" = 0.707 } }
+          { type = builtin name = rear_hp_rr label = bq_highpass control = { "Freq" = ${rear_hp_hz} "Q" = 0.707 } }
           { type = builtin name = rear_lp_rl label = bq_lowpass  control = { "Freq" = 6800.0 "Q" = 0.707 } }
           { type = builtin name = rear_lp_rr label = bq_lowpass  control = { "Freq" = 6800.0 "Q" = 0.707 } }
           # Staggered all-pass phase decorrelation + asymmetric Haas delays create an enveloping 3D hemisphere

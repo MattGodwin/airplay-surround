@@ -270,7 +270,11 @@
 
     const masterFactor = s.master_muted ? 0 : Math.max(0.2, s.master_volume / 100);
 
-    CHANNELS.forEach((ch) => {
+    const hasFc = Boolean(speakers.FC && speakers.FC.configured);
+    if (!hasFc && selectedSpeaker === "FC") selectedSpeaker = "FL";
+    const visibleChannels = hasFc ? CHANNELS : ["FL", "FR", "RL", "RR"];
+
+    visibleChannels.forEach((ch) => {
       const c = SPEAKER_COORDS[ch];
       const sp = speakers[ch] || {};
       const trim = Number(sp.trim_db || 0);
@@ -549,7 +553,9 @@
     const grid = $("eq-presets-grid");
     grid.innerHTML = "";
 
+    const hasFc = Boolean(state.speakers && state.speakers.FC && state.speakers.FC.configured);
     Object.entries(presets).forEach(([key, p]) => {
+      if (!hasFc && key === "kallsup_sub_ready") return;
       const card = document.createElement("button");
       card.type = "button";
       card.className = `preset-card ${eqDraft.preset === key ? "active" : ""}`;
@@ -580,11 +586,13 @@
       const key = `user:${cp.id}`;
       const wrap = document.createElement("div");
       wrap.className = "preset-card-wrap";
-      const subTxt = `${cp.fc_sub_db >= 0 ? "+" : ""}${Number(cp.fc_sub_db ?? 2).toFixed(0)} Sub · ${Number(cp.fc_crossover_hz || 130)} Hz`;
+      const tagTxt = hasFc
+        ? `Custom · ${cp.fc_sub_db >= 0 ? "+" : ""}${Number(cp.fc_sub_db ?? 2).toFixed(0)} Sub · ${Number(cp.fc_crossover_hz || 130)} Hz`
+        : `Custom · ${cp.hpf_enabled ? `${Number(cp.hpf_hz || 90)} Hz HPF` : "Full Range"}`;
       wrap.innerHTML = `
         <button type="button" class="preset-card ${eqDraft.preset === key ? "active" : ""}">
           <div class="preset-card-title">${escapeHtml(cp.name)}</div>
-          <div class="preset-card-tag">Custom · ${escapeHtml(subTxt)}</div>
+          <div class="preset-card-tag">${escapeHtml(tagTxt)}</div>
         </button>
         <button type="button" class="preset-del-btn" title="Delete profile" aria-label="Delete ${escapeHtml(cp.name)}">×</button>
       `;
@@ -718,7 +726,11 @@
     if (speakers.FC && speakers.FC.configured) totalSlots = 5;
     grid.innerHTML = "";
 
-    CHANNELS.forEach((ch) => {
+    const hasFc = Boolean(speakers.FC && speakers.FC.configured);
+    if (!hasFc && selectedSpeaker === "FC") selectedSpeaker = "FL";
+    const visibleChannels = hasFc ? CHANNELS : ["FL", "FR", "RL", "RR"];
+
+    visibleChannels.forEach((ch) => {
       const sp = speakers[ch] || {};
       if (sp.connected) connectedCount++;
       const tile = document.createElement("div");
@@ -782,6 +794,7 @@
     CHANNELS.forEach((ch) => {
       const sp = speakers[ch] || { delay_ms: 0, trim_db: 0 };
       const row = document.createElement("div");
+      row.id = `tune-row-${ch}`;
       row.className = "tune-row";
       row.innerHTML = `
         <div class="tune-head">${ch} · ${CHANNEL_LABELS[ch]}</div>
@@ -1239,8 +1252,17 @@
       }
     }
 
-    // Center / Sub (FC) card state
+    // Center / Sub (FC) visibility & state (cleanly hidden in 4.0 Quad mode!)
     const fcSpk = (data.speakers || {}).FC || {};
+    const hasFc = Boolean(fcSpk.configured);
+    if ($("fc-room-card")) $("fc-room-card").classList.toggle("hidden", !hasFc);
+    if ($("eq-boom-card")) $("eq-boom-card").classList.toggle("hidden", !hasFc);
+    if ($("eq-legend-boom")) $("eq-legend-boom").classList.toggle("hidden", !hasFc);
+    if ($("eq-auto-boom-wrap")) $("eq-auto-boom-wrap").classList.toggle("hidden", !hasFc);
+    if ($("sync-click-fc-btn")) $("sync-click-fc-btn").classList.toggle("hidden", !hasFc);
+    if ($("sync-click-rr-btn")) $("sync-click-rr-btn").classList.toggle("hidden", hasFc);
+    if ($("sync-click-all-btn")) $("sync-click-all-btn").textContent = hasFc ? "All 5" : "All 4";
+    if ($("tune-row-FC")) $("tune-row-FC").classList.toggle("hidden", !hasFc);
     const fcBadge = $("fc-status-badge");
     if (fcBadge) {
       fcBadge.textContent = fcSpk.connected ? "Connected" : (fcSpk.configured ? "Offline" : "Unpaired");
@@ -1336,8 +1358,12 @@
     renderRoomViz();
     renderInspector();
 
-    if (!tuningInitialized) initTuningRows(s.speakers || {});
-    else if (!skipSliders) syncTuningSlidersFromState(s.speakers || {});
+    if (!tuningInitialized) {
+      initTuningRows(s.speakers || {});
+      if ($("tune-row-FC")) $("tune-row-FC").classList.toggle("hidden", !hasFc);
+    } else if (!skipSliders) {
+      syncTuningSlidersFromState(s.speakers || {});
+    }
   }
 
   async function saveSettings(payload, toastText) {
@@ -1487,10 +1513,11 @@
       if (!state) return;
       if (!window.confirm("Replace your current Bluetooth-calibrated delays with geometry-only room distance delays?")) return;
       const tofs = {};
-      CHANNELS.forEach((ch) => { tofs[ch] = computeSpeakerDistance(ch, state.settings.room).tofMs; });
+      const activeChs = (state.speakers?.FC?.configured) ? CHANNELS : ["FL", "FR", "RL", "RR"];
+      activeChs.forEach((ch) => { tofs[ch] = computeSpeakerDistance(ch, state.settings.room).tofMs; });
       const maxTof = Math.max(...Object.values(tofs));
       const speakers = {};
-      CHANNELS.forEach((ch) => { speakers[ch] = { delay_ms: Math.round(Math.max(0, maxTof - tofs[ch])) }; });
+      activeChs.forEach((ch) => { speakers[ch] = { delay_ms: Math.round(Math.max(0, maxTof - tofs[ch])) }; });
       saveSettings({ speakers }, "Room delays applied");
     });
 
