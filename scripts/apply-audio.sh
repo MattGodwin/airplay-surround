@@ -129,19 +129,15 @@ render_pipewire() {
   local pulse_dir="${HOME}/.config/pipewire/pipewire-pulse.conf.d"
   mkdir -p "$pw_dir" "$fc_dir" "$cli_dir" "$pulse_dir"
 
-  # 1. Fixed clock quantum + realtime rtkit priority (prevents 1024<->2048 quantum-switch pops & preemption crackles)
+  # 1. Locked clock quantum (min == default == max) + realtime priority (eliminates quantum-switch pops & crackles)
+  local q="${PW_CLOCK_QUANTUM:-1024}"
   cat > "${pw_dir}/10-airplay-surround-clock.conf" <<EOF
 # Managed by airplay-surround (scripts/apply-audio.sh)
 context.properties = {
-  default.clock.rate          = 48000
-  default.clock.force-rate    = 48000
-  default.clock.quantum       = ${PW_CLOCK_QUANTUM:-1024}
-  default.clock.force-quantum = ${PW_CLOCK_QUANTUM:-1024}
-  default.clock.min-quantum   = ${PW_CLOCK_MIN_QUANTUM:-512}
-  default.clock.max-quantum   = ${PW_CLOCK_MAX_QUANTUM:-2048}
-  module.rt.args = {
-    rt.prio = 20
-  }
+  default.clock.rate        = 48000
+  default.clock.quantum     = ${q}
+  default.clock.min-quantum = ${q}
+  default.clock.max-quantum = ${q}
 }
 EOF
 
@@ -691,6 +687,20 @@ apply_live() {
   if ! command -v wpctl >/dev/null 2>&1; then
     log_warn "wpctl not found; skipping live audio parameter application."
     return 0
+  fi
+
+  # Lock PipeWire live quantum & rate so starting/stopping AirPlay or tests never triggers quantum-switch pops
+  if command -v pw-metadata >/dev/null 2>&1; then
+    pw-metadata -n settings 0 clock.force-quantum "${PW_CLOCK_QUANTUM:-1024}" >/dev/null 2>&1 || true
+    pw-metadata -n settings 0 clock.force-rate 48000 >/dev/null 2>&1 || true
+  fi
+
+  # Elevate PipeWire / WirePlumber / filter-chain audio data-loop threads to SCHED_RR 50 (eliminates preemption crackles)
+  if command -v chrt >/dev/null 2>&1; then
+    local tid
+    for tid in $(ps -eLo tid,comm 2>/dev/null | awk '/data-loop\.0/{print $1}'); do
+      sudo -n chrt -r -p 50 "$tid" >/dev/null 2>&1 || true
+    done
   fi
 
   local sink_id
