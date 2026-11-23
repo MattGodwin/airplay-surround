@@ -376,6 +376,24 @@ def play_5chirp_sequence() -> int:
         nodes = find_pw_nodes()
         saved_params = snapshot_filter_params(nodes)
 
+        # Snapshot Boom 2 fc_out_mix Gain 2 so Auto-Sync can hear FC chirps even in sub_only mode, then restore!
+        fc_in_id = nodes.get("quad_fc_in")
+        saved_fc_ctr: float | None = None
+        if fc_in_id is not None:
+            try:
+                out = subprocess.check_output(["pw-cli", "e", str(fc_in_id), "Props"], text=True, stderr=subprocess.DEVNULL, timeout=2)
+                m_fc = re.search(r'"fc_out_mix:Gain 2"\s+Float\s+([0-9.eE+-]+)', out)
+                if m_fc:
+                    saved_fc_ctr = float(m_fc.group(1))
+                    if saved_fc_ctr < 0.35:
+                        subprocess.run(
+                            ["pw-cli", "s", str(fc_in_id), "Props", '{ params = [ "fc_out_mix:Gain 2" 0.45 ] }'],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+            except Exception:
+                pass
+
         # Measure TRUE raw acoustic latency from a clean 0 ms delay / 0 dB trim baseline.
         # Audio routes strictly through quad_sink so it NEVER exceeds the user's Master Volume.
         set_filter_params({nid: (1.0, 0.0) for nid in saved_params})
@@ -400,10 +418,15 @@ def play_5chirp_sequence() -> int:
         finally:
             switch_cancel.set()
             t.join(timeout=1.0)
-            # C1: ALWAYS restore prior live delays & trims right after probe finishes!
-            # If analysis succeeds moments later, backend.update_settings() writes the new delays.
+            # C1: ALWAYS restore prior live delays, trims, and Boom 2 center gain right after probe finishes!
             if saved_params:
                 set_filter_params(saved_params)
+            if fc_in_id is not None and saved_fc_ctr is not None:
+                subprocess.run(
+                    ["pw-cli", "s", str(fc_in_id), "Props", f'{{ params = [ "fc_out_mix:Gain 2" {saved_fc_ctr:.5f} ] }}'],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
             unmute_all_channels(nodes)
         return rc
     finally:

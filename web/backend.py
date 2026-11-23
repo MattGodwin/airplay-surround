@@ -45,8 +45,8 @@ UPMIX_MODES = ("cinema_3d", "psd", "filter-chain")
 EQ_BAND_DEFS = [
     {"key": "160", "freq": 160, "q": 1.1, "type": "peaking", "label": "Upper Bass", "short": "160 Hz"},
     {"key": "350", "freq": 350, "q": 1.1, "type": "peaking", "label": "Warmth", "short": "350 Hz"},
-    {"key": "1000", "freq": 1000, "q": 1.2, "type": "peaking", "label": "Midrange", "short": "1 kHz"},
-    {"key": "3200", "freq": 3200, "q": 1.3, "type": "peaking", "label": "Presence", "short": "3.2 kHz"},
+    {"key": "1000", "freq": 1000, "q": 1.2, "type": "peaking", "label": "Boxiness", "short": "1 kHz"},
+    {"key": "3200", "freq": 3200, "q": 1.15, "type": "peaking", "label": "De-Harsh", "short": "3.2 kHz"},
     {"key": "8000", "freq": 8000, "q": 0.707, "type": "highshelf", "label": "Air", "short": "8 kHz"},
 ]
 
@@ -54,52 +54,52 @@ EQ_PRESETS: Dict[str, Dict[str, Any]] = {
     "kallsup_cinema": {
         "name": "KALLSUP Cinema",
         "tag": "Recommended",
-        "description": "105 Hz protective high-pass stops 1.8\" cone overload on movie LFE, adds 160 Hz warmth, and tames the cube's harsh 3.2 kHz high-mid peak.",
+        "description": "24 dB/oct LR4 crossover hands bass cleanly to Boom 2, scoops the KALLSUP cube's boxy 1 kHz & harsh 3.2 kHz shout (-5 dB), warms lower mids, and restores crisp 8 kHz air.",
         "hpf_enabled": True,
         "hpf_hz": 105,
+        "preamp_db": -3.0,
+        "bands": {"160": 1.5, "350": 1.5, "1000": -2.0, "3200": -5.0, "8000": 3.0},
+    },
+    "kallsup_music": {
+        "name": "Hi-Fi Music",
+        "tag": "Smooth & Wide",
+        "description": "Deep 3.2 kHz de-harshing (-5.5 dB) with warm 160-350 Hz body and open +3.5 dB treble sparkle so KALLSUP cubes disappear into a lush, fatigue-free stereo & surround stage.",
+        "hpf_enabled": True,
+        "hpf_hz": 95,
         "preamp_db": -3.5,
-        "bands": {"160": 4.0, "350": 1.5, "1000": -1.0, "3200": -3.0, "8000": 1.0},
+        "bands": {"160": 2.5, "350": 2.0, "1000": -2.5, "3200": -5.5, "8000": 3.5},
     },
     "kallsup_dialogue": {
         "name": "Clear Dialogue",
         "tag": "TV & Speech",
-        "description": "Tighter 120 Hz HPF with a focused 1 kHz vocal lift and reduced sibilance for crisp film speech and podcasts.",
+        "description": "Tighter 120 Hz HPF with focused 1 kHz speech lift, controlled 3.2 kHz sibilance, and clean vocal articulation.",
         "hpf_enabled": True,
         "hpf_hz": 120,
-        "preamp_db": -2.0,
-        "bands": {"160": 1.5, "350": -1.0, "1000": 2.0, "3200": -1.0, "8000": -1.5},
-    },
-    "kallsup_music": {
-        "name": "Warm Music",
-        "tag": "AirPlay Music",
-        "description": "Maximizes upper-bass body around 160-350 Hz with +2 dB off-axis treble air for fuller iPhone music playback.",
-        "hpf_enabled": True,
-        "hpf_hz": 90,
-        "preamp_db": -4.0,
-        "bands": {"160": 4.5, "350": 2.0, "1000": -0.5, "3200": -2.5, "8000": 2.0},
+        "preamp_db": -1.5,
+        "bands": {"160": 0.0, "350": -1.0, "1000": 1.5, "3200": -3.0, "8000": 1.5},
     },
     "kallsup_night": {
         "name": "Late Night",
-        "tag": "Low Volume",
-        "description": "Gentle 135 Hz bass roll-off and smooth upper-mids for non-fatiguing, neighbor-friendly evening viewing.",
+        "tag": "Warm & Soft",
+        "description": "Gentle 135 Hz bass roll-off with deep -6 dB upper-mid smoothing and relaxed treble for zero-fatigue evening listening.",
         "hpf_enabled": True,
         "hpf_hz": 135,
         "preamp_db": -1.5,
-        "bands": {"160": -2.0, "350": 0.5, "1000": 1.5, "3200": -3.5, "8000": -2.5},
+        "bands": {"160": -1.5, "350": 1.5, "1000": -2.0, "3200": -6.0, "8000": -1.5},
     },
     "kallsup_sub_ready": {
         "name": "Boom 2 Satellite",
-        "tag": "With Boom 2",
-        "description": "Auto-applied when Soundcore Boom 2 is connected: 140 Hz HPF hands off bass cleanly to the Boom 2, removes upper-bass mud, tames 3.2 kHz harshness, and adds +2 dB clean surround headroom.",
+        "tag": "Reference",
+        "description": "Neutral satellite curve tuned to match Soundcore Boom 2's LR4 crossover: clean lower-mid body, -4.5 dB de-harsh scoop, and +2.5 dB top-end air.",
         "hpf_enabled": True,
-        "hpf_hz": 140,
-        "preamp_db": -1.5,
-        "bands": {"160": 0.0, "350": 0.5, "1000": -0.5, "3200": -3.0, "8000": 1.5},
+        "hpf_hz": 130,
+        "preamp_db": -2.5,
+        "bands": {"160": 0.0, "350": 1.0, "1000": -1.5, "3200": -4.5, "8000": 2.5},
     },
     "flat": {
-        "name": "Flat (Neutral)",
-        "tag": "Reference",
-        "description": "No tonal shaping or high-pass filter — raw signal straight to the KALLSUP drivers.",
+        "name": "Flat (Raw)",
+        "tag": "A/B Reference",
+        "description": "No tonal shaping — raw KALLSUP driver sound for instant live A/B comparison.",
         "hpf_enabled": False,
         "hpf_hz": 100,
         "preamp_db": 0.0,
@@ -397,6 +397,8 @@ class SurroundBackend:
             "upmix_rear_delay_ms": int(float(cfg.get("UPMIX_REAR_DELAY_MS", "15"))),
             "fc_mode": cfg.get("FC_MODE", "center_sub"),
             "fc_crossover_hz": int(float(cfg.get("FC_CROSSOVER_HZ", "130"))),
+            "fc_sub_db": round(float(cfg.get("FC_SUB_DB", "2.0")), 1),
+            "fc_center_db": round(float(cfg.get("FC_CENTER_DB", "-5.0")), 1),
             "stability_profile": cfg.get("STABILITY_PROFILE", "balanced"),
             "eq": {
                 "enabled": cfg.get("EQ_ENABLED", "1") == "1",
@@ -524,14 +526,14 @@ class SurroundBackend:
         boom_eq_active = bool(settings["eq"]["enabled"] and auto_boom and fc_connected)
         settings["eq"]["boom_connected"] = fc_connected
         settings["eq"]["active_mode"] = "boom" if boom_eq_active else "solo"
+        # Auto Boom Crossover ONLY tracks the matched LR4 HPF to FC_CROSSOVER_HZ while ALWAYS preserving user EQ bands!
         if boom_eq_active:
-            fc_xover = int(settings.get("fc_crossover_hz", 130))
-            eff_hpf = max(120, min(180, fc_xover + 10))
+            fc_xover = max(60, min(200, int(settings.get("fc_crossover_hz", 130))))
             settings["eq"]["effective"] = {
                 "hpf_enabled": True,
-                "hpf_hz": eff_hpf,
-                "preamp_db": -1.5,
-                "bands": dict(EQ_PRESETS["kallsup_sub_ready"]["bands"]),
+                "hpf_hz": fc_xover,
+                "preamp_db": settings["eq"]["preamp_db"],
+                "bands": dict(settings["eq"]["bands"]),
             }
         else:
             settings["eq"]["effective"] = {
@@ -618,21 +620,40 @@ class SurroundBackend:
             if not (0 <= rdel <= 40):
                 raise ValueError("upmix_rear_delay_ms must be between 0 and 40")
             updates["UPMIX_REAR_DELAY_MS"] = str(rdel)
-            need_pw_restart = True
+            # Live-updated via pw-cli Props in cinema_3d / filter-chain (only PSD mode needs config reload)
+            cur_mode = str(payload.get("upmix_mode") or self.get_audio_settings().get("upmix_mode", "cinema_3d"))
+            if cur_mode == "psd":
+                need_pw_restart = True
+            else:
+                need_live_apply = True
 
         if "fc_mode" in payload:
             fcm = str(payload["fc_mode"]).strip().lower()
             if fcm not in FC_MODES:
                 raise ValueError(f"fc_mode must be one of {FC_MODES}")
             updates["FC_MODE"] = fcm
-            need_pw_restart = True
+            need_live_apply = True
 
         if "fc_crossover_hz" in payload:
             fchz = int(round(float(payload["fc_crossover_hz"])))
             if not (60 <= fchz <= 200):
                 raise ValueError("fc_crossover_hz must be between 60 and 200")
             updates["FC_CROSSOVER_HZ"] = str(fchz)
-            need_pw_restart = True
+            need_live_apply = True
+
+        if "fc_sub_db" in payload:
+            sdb = round(float(payload["fc_sub_db"]), 1)
+            if not (-12.0 <= sdb <= 9.0):
+                raise ValueError("fc_sub_db must be between -12.0 and +9.0")
+            updates["FC_SUB_DB"] = f"{sdb:.1f}"
+            need_live_apply = True
+
+        if "fc_center_db" in payload:
+            cdb = round(float(payload["fc_center_db"]), 1)
+            if not (-18.0 <= cdb <= 6.0):
+                raise ValueError("fc_center_db must be between -18.0 and +6.0")
+            updates["FC_CENTER_DB"] = f"{cdb:.1f}"
+            need_live_apply = True
 
         if "stability_profile" in payload:
             prof = str(payload["stability_profile"]).strip().lower()
@@ -693,9 +714,8 @@ class SurroundBackend:
                         updates[f"EQ_BAND_{bk}_DB"] = f"{gain:.1f}"
                     if "preset" not in eq_in:
                         updates["EQ_PRESET"] = "custom"
-            need_pw_restart = True
-            # Note: shairport-sync always targets persistent quad_sink (EQ runs downstream in filter-chain),
-            # so changing EQ never needs to restart shairport-sync or interrupt an active AirPlay session.
+            # Permanent LR4 + 5-band biquad EQ updates INSTANTLY LIVE via pw-cli Props (zero reload, zero drop!)
+            need_live_apply = True
 
         if "room" in payload and isinstance(payload["room"], dict):
             rm = payload["room"]

@@ -44,7 +44,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 UPMIX_MODE="${UPMIX_MODE:-psd}"
-UPMIX_REAR_DELAY_MS="${UPMIX_REAR_DELAY_MS:-15}"
+UPMIX_REAR_DELAY_MS="${UPMIX_REAR_DELAY_MS:-0}"
 AIRPLAY_NAME="${AIRPLAY_NAME:-Surround Speakers}"
 SHAIRPORT_BACKEND="${SHAIRPORT_BACKEND:-pw}"
 LIPSYNC_OFFSET_MS="${LIPSYNC_OFFSET_MS:--200}"
@@ -57,14 +57,16 @@ EQ_ENABLED="${EQ_ENABLED:-1}"
 EQ_AUTO_BOOM="${EQ_AUTO_BOOM:-1}"
 EQ_HPF_ENABLED="${EQ_HPF_ENABLED:-1}"
 EQ_HPF_HZ="${EQ_HPF_HZ:-105}"
-EQ_PREAMP_DB="${EQ_PREAMP_DB:--3.5}"
-EQ_BAND_160_DB="${EQ_BAND_160_DB:-4.0}"
+EQ_PREAMP_DB="${EQ_PREAMP_DB:--3.0}"
+EQ_BAND_160_DB="${EQ_BAND_160_DB:-1.5}"
 EQ_BAND_350_DB="${EQ_BAND_350_DB:-1.5}"
-EQ_BAND_1000_DB="${EQ_BAND_1000_DB:--1.0}"
-EQ_BAND_3200_DB="${EQ_BAND_3200_DB:--3.0}"
-EQ_BAND_8000_DB="${EQ_BAND_8000_DB:-1.0}"
+EQ_BAND_1000_DB="${EQ_BAND_1000_DB:--2.0}"
+EQ_BAND_3200_DB="${EQ_BAND_3200_DB:--5.0}"
+EQ_BAND_8000_DB="${EQ_BAND_8000_DB:-3.0}"
 FC_MODE="${FC_MODE:-center_sub}"
 FC_CROSSOVER_HZ="${FC_CROSSOVER_HZ:-130}"
+FC_SUB_DB="${FC_SUB_DB:-2.0}"
+FC_CENTER_DB="${FC_CENTER_DB:--5.0}"
 
 # Detect whether the Center Front / Sub (Soundcore Boom 2, FC) is currently connected
 FC_CONNECTED=0
@@ -74,9 +76,11 @@ if [[ -n "${SPEAKER_FC_MAC:-}" ]]; then
   fi
 fi
 
-# Effective satellite EQ: when EQ_AUTO_BOOM=1 and Boom 2 (FC) is connected, automatically switch
-# the 4x KALLSUP cubes to the high-passed Satellite EQ (clean crossover handover, zero upper-bass mud,
-# +2 dB extra clean headroom). When Boom 2 disconnects, automatically restore full Solo KALLSUP EQ.
+# Effective KALLSUP satellite EQ:
+#   - ALWAYS honors the user's chosen EQ preset & 5 parametric bands!
+#   - When EQ_AUTO_BOOM=1 and Boom 2 (FC) is connected, automatically engages the matched
+#     24 dB/oct Linkwitz-Riley (LR4) high-pass crossover at FC_CROSSOVER_HZ (default 130 Hz)
+#     so KALLSUP cubes hand off sub-bass cleanly to Boom 2 with zero mud or cone overload.
 EFF_EQ_PROFILE="solo"
 EFF_HPF_ENABLED="$EQ_HPF_ENABLED"
 EFF_HPF_HZ="$EQ_HPF_HZ"
@@ -87,29 +91,59 @@ EFF_B1000="$EQ_BAND_1000_DB"
 EFF_B3200="$EQ_BAND_3200_DB"
 EFF_B8000="$EQ_BAND_8000_DB"
 
-if [[ "$EQ_ENABLED" == "1" && "$EQ_AUTO_BOOM" == "1" && "$FC_CONNECTED" == "1" ]]; then
+if [[ "$EQ_AUTO_BOOM" == "1" && "$FC_CONNECTED" == "1" ]]; then
   EFF_EQ_PROFILE="boom"
   EFF_HPF_ENABLED="1"
-  # Hand off 10 Hz above Boom 2 crossover (default 130 -> 140 Hz) for smooth acoustic sum
-  EFF_HPF_HZ=$(( FC_CROSSOVER_HZ + 10 ))
-  if [[ "$EFF_HPF_HZ" -lt 120 ]]; then EFF_HPF_HZ=120; fi
-  if [[ "$EFF_HPF_HZ" -gt 180 ]]; then EFF_HPF_HZ=180; fi
-  EFF_PREAMP_DB="-1.5"
-  EFF_B160="0.0"
-  EFF_B350="0.5"
-  EFF_B1000="-0.5"
-  EFF_B3200="-3.0"
-  EFF_B8000="1.5"
+  EFF_HPF_HZ="$FC_CROSSOVER_HZ"
+  if [[ "$EFF_HPF_HZ" -lt 60 ]]; then EFF_HPF_HZ=60; fi
+  if [[ "$EFF_HPF_HZ" -gt 200 ]]; then EFF_HPF_HZ=200; fi
 fi
 
-# Enforce strict Master Volume ceiling (C5): preamp must offset any positive EQ band boost
-EFF_PREAMP_DB="$(python3 -c '
+# When EQ is bypassed, flatten all gains to 0 dB and drop HPF to 10 Hz transparently (zero filter-chain reload!)
+if [[ "$EQ_ENABLED" != "1" ]]; then
+  EFF_HPF_HZ="10.0"
+  EFF_PREAMP_DB="0.0"
+  EFF_B160="0.0"
+  EFF_B350="0.0"
+  EFF_B1000="0.0"
+  EFF_B3200="0.0"
+  EFF_B8000="0.0"
+else
+  if [[ "$EFF_HPF_ENABLED" != "1" ]]; then
+    EFF_HPF_HZ="10.0"
+  fi
+  # Enforce strict Master Volume ceiling (C5): preamp must offset any positive EQ band boost
+  EFF_PREAMP_DB="$(python3 -c '
 import sys
 pre = float(sys.argv[1])
 bands = [float(x) for x in sys.argv[2:]]
 max_boost = max(0.0, max(bands))
 print(f"{min(pre, -max_boost):.1f}")
 ' "$EFF_PREAMP_DB" "$EFF_B160" "$EFF_B350" "$EFF_B1000" "$EFF_B3200" "$EFF_B8000")"
+fi
+
+# Compute normalized Boom 2 parallel 2-way gains (Sub-Bass 32..xover vs Center Voice xover..5.5kHz)
+# Strictly <= 1.0000 linear so Boom 2 never clips or exceeds Master Volume!
+compute_fc_2way_gains() {
+  python3 - "$FC_MODE" "$FC_SUB_DB" "$FC_CENTER_DB" <<'PY'
+import json, sys
+mode = sys.argv[1].strip().lower()
+sub_db = max(-12.0, min(9.0, float(sys.argv[2])))
+ctr_db = max(-18.0, min(6.0, float(sys.argv[3])))
+if mode == "sub_only":
+    sub_lin = 1.0
+    ctr_lin = 0.0
+elif mode == "center_only":
+    sub_lin = 0.0
+    ctr_lin = 1.0
+else:
+    # Normalize both bands so peak path is <= 1.0 (0 dBFS ceiling) while preserving exact relative dB balance
+    peak = max(sub_db, ctr_db, 0.0)
+    sub_lin = round(max(0.0, min(1.0, 10.0 ** ((sub_db - peak) / 20.0))), 5)
+    ctr_lin = round(max(0.0, min(1.0, 10.0 ** ((ctr_db - peak) / 20.0))), 5)
+print(json.dumps({"sub_lin": sub_lin, "ctr_lin": ctr_lin}))
+PY
+}
 
 # Master input sink for AirPlay, demos, and system default:
 #   filter-chain upmix -> quad_upmix_in -> quad_sink
@@ -278,13 +312,9 @@ EOF
 context.modules = [
 EOF
 
-    # 3a. 6-Stage Biquad Parametric EQ (or zero-latency passthrough copy when bypassed so graph hops stay identical!)
-    if [[ "$EQ_ENABLED" == "1" ]]; then
-      local hpf_freq="$EFF_HPF_HZ"
-      if [[ "$EFF_HPF_ENABLED" != "1" ]]; then
-        hpf_freq="15.0"
-      fi
-      cat <<EOF
+    # 3a. Permanent 8-Stage Satellite EQ + 24 dB/oct Linkwitz-Riley (LR4) High-Pass Crossover
+    #     Always loaded in filter-chain so presets, bands, crossover, and bypass update LIVE via pw-cli (zero drops!)
+    cat <<EOF
   {
     name = libpipewire-module-filter-chain
     args = {
@@ -302,9 +332,15 @@ EOF
           }
           {
             type    = builtin
-            name    = eq_hpf
+            name    = eq_hpf1
             label   = bq_highpass
-            control = { "Freq" = ${hpf_freq} "Q" = 0.707 }
+            control = { "Freq" = ${EFF_HPF_HZ} "Q" = 0.707 }
+          }
+          {
+            type    = builtin
+            name    = eq_hpf2
+            label   = bq_highpass
+            control = { "Freq" = ${EFF_HPF_HZ} "Q" = 0.707 }
           }
           {
             type    = builtin
@@ -328,7 +364,7 @@ EOF
             type    = builtin
             name    = eq_b3200
             label   = bq_peaking
-            control = { "Freq" = 3200.0 "Q" = 1.3 "Gain" = ${EFF_B3200} }
+            control = { "Freq" = 3200.0 "Q" = 1.15 "Gain" = ${EFF_B3200} }
           }
           {
             type    = builtin
@@ -338,8 +374,9 @@ EOF
           }
         ]
         links = [
-          { output = "eq_preamp:Out" input = "eq_hpf:In" }
-          { output = "eq_hpf:Out"    input = "eq_b160:In" }
+          { output = "eq_preamp:Out" input = "eq_hpf1:In" }
+          { output = "eq_hpf1:Out"   input = "eq_hpf2:In" }
+          { output = "eq_hpf2:Out"   input = "eq_b160:In" }
           { output = "eq_b160:Out"   input = "eq_b350:In" }
           { output = "eq_b350:Out"   input = "eq_b1000:In" }
           { output = "eq_b1000:Out"  input = "eq_b3200:In" }
@@ -368,47 +405,10 @@ EOF
     }
   }
 EOF
-    else
-      cat <<'EOF'
-  {
-    name = libpipewire-module-filter-chain
-    args = {
-      node.description = "Surround Satellite EQ (Bypass)"
-      media.name       = "Surround Satellite EQ (Bypass)"
-      audio.channels   = 4
-      audio.position   = [ FL FR RL RR ]
-      filter.graph = {
-        nodes = [
-          { type = builtin name = eq_bypass label = copy }
-        ]
-      }
-      capture.props = {
-        node.name           = "quad_eq_in"
-        node.group          = "quad_core"
-        target.object       = "quad_sink"
-        stream.capture.sink = true
-        stream.dont-remix   = true
-        audio.channels      = 4
-        audio.position      = [ FL FR RL RR ]
-      }
-      playback.props = {
-        node.name          = "quad_eq_out"
-        node.group         = "quad_core"
-        target.object      = "quad_kalls_sink"
-        node.passive       = true
-        node.dont-fallback = true
-        stream.dont-remix  = true
-        audio.channels     = 4
-        audio.position     = [ FL FR RL RR ]
-      }
-    }
-  }
-EOF
-    fi
 
     # 3b. Optional Filter-Chain Upmixer ("cinema_3d" Dolby-style or "filter-chain" L-R Matrix -> quad_sink)
     if [[ "$UPMIX_MODE" == "cinema_3d" ]]; then
-      local rl_delay_ms="${UPMIX_REAR_DELAY_MS:-6}"
+      local rl_delay_ms="${UPMIX_REAR_DELAY_MS:-0}"
       local rr_delay_ms="$rl_delay_ms"
       # Subtle +2 ms asymmetric Haas width only when rear delay > 0 (keeps transients tight!)
       if [[ "$rl_delay_ms" -gt 0 ]]; then
@@ -536,58 +536,16 @@ EOF
 EOF
     fi
 
-    # 3c. Optional Center Front / Sub (FC, e.g. Soundcore Boom 2) DSP — taps quad_sink FL+FR BEFORE KALLSUP HPF!
+    # 3c. Permanent Parallel 2-Way LR4 Sub + Center DSP for Boom 2 (FC) — taps quad_sink FL+FR BEFORE KALLSUP HPF!
+    #     - Sub path:    32 Hz subsonic HPF -> 24 dB/oct LR4 LPF @ FC_CROSSOVER_HZ (phase-matched to KALLSUP LR4 HPF!)
+    #     - Center path: 24 dB/oct LR4 HPF @ FC_CROSSOVER_HZ -> +1.5 dB @ 2.5 kHz (fixes Boom 2 RTINGS upper-mid dip)
+    #                    -> 5.5 kHz smooth LPF (prevents Boom 2 tweeters comb-filtering FL/FR stereo stage!)
+    #     - Independent live Sub-Bass & Center-Voice mixing via fc_out_mix (updates LIVE via pw-cli with zero drop!)
     if [[ -n "${SPEAKER_FC_MAC:-}" || -n "${SPEAKER_FC_NODE:-}" ]]; then
-      local fc_nodes=""
-      local fc_links=""
-      local fc_out="fc_stage2:Out"
-      case "$FC_MODE" in
-        sub_only)
-          fc_nodes=$(cat <<EOF
-          { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = 0.5 "Gain 2" = 0.5 } }
-          { type = builtin name = fc_subhp  label = bq_highpass control = { "Freq" = 32.0 "Q" = 0.707 } }
-          { type = builtin name = fc_lp1    label = bq_lowpass  control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 } }
-          { type = builtin name = fc_stage2 label = bq_lowpass  control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 } }
-EOF
-)
-          fc_links=$(cat <<'EOF'
-          { output = "fc_sum:Out"   input = "fc_subhp:In" }
-          { output = "fc_subhp:Out" input = "fc_lp1:In" }
-          { output = "fc_lp1:Out"   input = "fc_stage2:In" }
-EOF
-)
-          ;;
-        center_only)
-          fc_nodes=$(cat <<'EOF'
-          { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = 0.5 "Gain 2" = 0.5 } }
-          { type = builtin name = fc_hp     label = bq_highpass control = { "Freq" = 100.0 "Q" = 0.707 } }
-          { type = builtin name = fc_stage2 label = bq_lowpass  control = { "Freq" = 6500.0 "Q" = 0.707 } }
-EOF
-)
-          fc_links=$(cat <<'EOF'
-          { output = "fc_sum:Out" input = "fc_hp:In" }
-          { output = "fc_hp:Out"  input = "fc_stage2:In" }
-EOF
-)
-          ;;
-        *)
-          # center_sub (default, tuned for Soundcore Boom 2): unity-capped center sum (0.36+0.36 = -2.8 dB)
-          # + 32 Hz subsonic HPF + +3.0 dB sub-bass shelf + +1.5 dB vocal presence -> stays <= 0 dBFS!
-          fc_nodes=$(cat <<EOF
-          { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = 0.36 "Gain 2" = 0.36 } }
-          { type = builtin name = fc_subhp  label = bq_highpass control = { "Freq" = 32.0 "Q" = 0.707 } }
-          { type = builtin name = fc_shelf  label = bq_lowshelf control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 "Gain" = 3.0 } }
-          { type = builtin name = fc_stage2 label = bq_peaking  control = { "Freq" = 1500.0 "Q" = 1.1 "Gain" = 1.5 } }
-EOF
-)
-          fc_links=$(cat <<'EOF'
-          { output = "fc_sum:Out"   input = "fc_subhp:In" }
-          { output = "fc_subhp:Out" input = "fc_shelf:In" }
-          { output = "fc_shelf:Out" input = "fc_stage2:In" }
-EOF
-)
-          ;;
-      esac
+      local fc_2way_json fc_sub_lin fc_ctr_lin
+      fc_2way_json="$(compute_fc_2way_gains)"
+      fc_sub_lin="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["sub_lin"])' "$fc_2way_json")"
+      fc_ctr_lin="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["ctr_lin"])' "$fc_2way_json")"
 
       cat <<EOF
   {
@@ -597,13 +555,29 @@ EOF
       media.name       = "Surround Center/Sub DSP"
       filter.graph = {
         nodes = [
-${fc_nodes}
+          { type = builtin name = fc_sum      label = mixer       control = { "Gain 1" = 0.50 "Gain 2" = 0.50 } }
+          { type = builtin name = fc_subhp    label = bq_highpass control = { "Freq" = 32.0 "Q" = 0.707 } }
+          { type = builtin name = fc_sub_lp1  label = bq_lowpass  control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 } }
+          { type = builtin name = fc_sub_lp2  label = bq_lowpass  control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 } }
+          { type = builtin name = fc_ctr_hp1  label = bq_highpass control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 } }
+          { type = builtin name = fc_ctr_hp2  label = bq_highpass control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 } }
+          { type = builtin name = fc_ctr_mid  label = bq_peaking  control = { "Freq" = 2500.0 "Q" = 1.1 "Gain" = 1.5 } }
+          { type = builtin name = fc_ctr_lp   label = bq_lowpass  control = { "Freq" = 5500.0 "Q" = 0.707 } }
+          { type = builtin name = fc_out_mix  label = mixer       control = { "Gain 1" = ${fc_sub_lin} "Gain 2" = ${fc_ctr_lin} } }
         ]
         links = [
-${fc_links}
+          { output = "fc_sum:Out"     input = "fc_subhp:In" }
+          { output = "fc_subhp:Out"   input = "fc_sub_lp1:In" }
+          { output = "fc_sub_lp1:Out" input = "fc_sub_lp2:In" }
+          { output = "fc_sub_lp2:Out" input = "fc_out_mix:In 1" }
+          { output = "fc_sum:Out"     input = "fc_ctr_hp1:In" }
+          { output = "fc_ctr_hp1:Out" input = "fc_ctr_hp2:In" }
+          { output = "fc_ctr_hp2:Out" input = "fc_ctr_mid:In" }
+          { output = "fc_ctr_mid:Out" input = "fc_ctr_lp:In" }
+          { output = "fc_ctr_lp:Out"  input = "fc_out_mix:In 2" }
         ]
         inputs  = [ "fc_sum:In 1" "fc_sum:In 2" ]
-        outputs = [ "${fc_out}" ]
+        outputs = [ "fc_out_mix:Out" ]
       }
       capture.props = {
         node.name           = "quad_fc_in"
@@ -841,12 +815,31 @@ apply_live() {
   fi
 
   # Single-pass Python live applier: ONE pw-dump + parallel wpctl/pw-cli calls (~60 ms instead of ~1.8 s!)
-  local norm_gains_json
+  # Updates Master Volume/Mute, ALL KALLSUP EQ bands + LR4 HPF, Boom 2 2-way Sub/Center/Crossover,
+  # all 5 normalized speaker trims & sample-exact delays, and BT HW volumes — ALL LIVE with ZERO audio drop!
+  local norm_gains_json fc_2way_json eq_live_json
   norm_gains_json="$(compute_norm_gains)"
+  fc_2way_json="$(compute_fc_2way_gains)"
+  eq_live_json="$(python3 - "$EFF_PREAMP_DB" "$EFF_HPF_HZ" "$EFF_B160" "$EFF_B350" "$EFF_B1000" "$EFF_B3200" "$EFF_B8000" "$FC_CROSSOVER_HZ" "$UPMIX_REAR_DELAY_MS" "$UPMIX_MODE" <<'PY'
+import json, sys
+print(json.dumps({
+    "preamp": float(sys.argv[1]),
+    "hpf_hz": float(sys.argv[2]),
+    "b160": float(sys.argv[3]),
+    "b350": float(sys.argv[4]),
+    "b1000": float(sys.argv[5]),
+    "b3200": float(sys.argv[6]),
+    "b8000": float(sys.argv[7]),
+    "fc_xover": float(sys.argv[8]),
+    "upmix_rear_ms": float(sys.argv[9]),
+    "upmix_mode": sys.argv[10],
+}))
+PY
+)"
   local standby_flag="0"
   if is_standby; then standby_flag="1"; fi
 
-  python3 - "$TARGET_SINK" "$MASTER_VOLUME_PCT" "$MASTER_MUTED" "$standby_flag" "$norm_gains_json" \
+  python3 - "$TARGET_SINK" "$MASTER_VOLUME_PCT" "$MASTER_MUTED" "$standby_flag" "$norm_gains_json" "$fc_2way_json" "$eq_live_json" \
     "${DELAY_FL_MS:-0}" "${DELAY_FR_MS:-0}" "${DELAY_RL_MS:-0}" "${DELAY_RR_MS:-0}" "${DELAY_FC_MS:-0}" \
     "${SPEAKER_FL_MAC:-}" "${SPEAKER_FR_MAC:-}" "${SPEAKER_RL_MAC:-}" "${SPEAKER_RR_MAC:-}" "${SPEAKER_FC_MAC:-}" <<'PY'
 import json, subprocess, sys
@@ -855,9 +848,11 @@ target_sink = sys.argv[1]
 master_pct = max(0.0, min(100.0, float(sys.argv[2])))
 master_muted = "1" if (sys.argv[3] == "1" or sys.argv[4] == "1") else "0"
 norm_gains = json.loads(sys.argv[5])
+fc_2way = json.loads(sys.argv[6])
+eq_live = json.loads(sys.argv[7])
 chs = ("FL", "FR", "RL", "RR", "FC")
-delays_ms = {ch: max(0.0, min(250.0, float(v))) for ch, v in zip(chs, sys.argv[6:11])}
-macs = {ch: v.strip().upper().replace(":", "_") for ch, v in zip(chs, sys.argv[11:16]) if v.strip()}
+delays_ms = {ch: max(0.0, min(250.0, float(v))) for ch, v in zip(chs, sys.argv[8:13])}
+macs = {ch: v.strip().upper().replace(":", "_") for ch, v in zip(chs, sys.argv[13:18]) if v.strip()}
 
 try:
     objs = json.loads(subprocess.check_output(["pw-dump", "Node"], text=True, stderr=subprocess.DEVNULL, timeout=4))
@@ -878,6 +873,51 @@ if "quad_sink" in by_name:
     cmds.append(["wpctl", "set-volume", by_name["quad_sink"], f"{master_pct / 100.0:.3f}"])
     cmds.append(["wpctl", "set-mute", by_name["quad_sink"], master_muted])
 
+# Update KALLSUP Satellite EQ + LR4 24 dB/oct HPF LIVE in one pw-cli call (zero reload, zero glitch!)
+if "quad_eq_in" in by_name:
+    cmds.append([
+        "pw-cli", "s", by_name["quad_eq_in"], "Props",
+        (
+            '{ params = [ '
+            f'"eq_preamp:Gain" {eq_live["preamp"]:.2f} '
+            f'"eq_hpf1:Freq" {eq_live["hpf_hz"]:.1f} '
+            f'"eq_hpf2:Freq" {eq_live["hpf_hz"]:.1f} '
+            f'"eq_b160:Gain" {eq_live["b160"]:.2f} '
+            f'"eq_b350:Gain" {eq_live["b350"]:.2f} '
+            f'"eq_b1000:Gain" {eq_live["b1000"]:.2f} '
+            f'"eq_b3200:Gain" {eq_live["b3200"]:.2f} '
+            f'"eq_b8000:Gain" {eq_live["b8000"]:.2f} '
+            '] }'
+        ),
+    ])
+
+# Update Upmix Rear Delay (delay_rl / delay_rr) LIVE in cinema_3d / filter-chain (0 ms = razor-tight sync!)
+if "quad_upmix_in" in by_name:
+    r_ms = max(0.0, min(40.0, float(eq_live.get("upmix_rear_ms", 0.0))))
+    rl_s = r_ms / 1000.0
+    rr_s = ((r_ms + 2.0) if (eq_live.get("upmix_mode") == "cinema_3d" and r_ms > 0.0) else r_ms) / 1000.0
+    cmds.append([
+        "pw-cli", "s", by_name["quad_upmix_in"], "Props",
+        f'{{ params = [ "delay_rl:Delay (s)" {rl_s:.4f} "delay_rr:Delay (s)" {rr_s:.4f} ] }}',
+    ])
+
+# Update Boom 2 Parallel 2-Way LR4 Crossover + Sub/Center gains LIVE in one pw-cli call!
+if "quad_fc_in" in by_name:
+    xover = eq_live["fc_xover"]
+    cmds.append([
+        "pw-cli", "s", by_name["quad_fc_in"], "Props",
+        (
+            '{ params = [ '
+            f'"fc_sub_lp1:Freq" {xover:.1f} '
+            f'"fc_sub_lp2:Freq" {xover:.1f} '
+            f'"fc_ctr_hp1:Freq" {xover:.1f} '
+            f'"fc_ctr_hp2:Freq" {xover:.1f} '
+            f'"fc_out_mix:Gain 1" {fc_2way["sub_lin"]:.5f} '
+            f'"fc_out_mix:Gain 2" {fc_2way["ctr_lin"]:.5f} '
+            '] }'
+        ),
+    ])
+
 for ch in chs:
     ch_lc = ch.lower()
     in_name = f"quad_loopback_{ch_lc}.in"
@@ -896,13 +936,14 @@ for ch in chs:
         cmds.append(["wpctl", "set-volume", by_name[out_name], "1.0"])
         cmds.append(["wpctl", "set-mute", by_name[out_name], "0"])
 
-    # Keep Bluetooth speaker hardware volumes matched (0.80 KALLSUPs, 0.75 Boom 2)
+    # Keep Bluetooth speaker hardware volumes acoustically matched:
+    # 0.80 on 3W KALLSUP cubes, 0.65 on 60W Soundcore Boom 2 so Boom 2 blends naturally instead of overpowering!
     mac_u = macs.get(ch)
     if mac_u:
         prefix = f"bluez_output.{mac_u}"
         bt_id = next((nid for nm, nid in by_name.items() if nm.startswith(prefix)), None)
         if bt_id:
-            hw_vol = "0.75" if ch == "FC" else "0.80"
+            hw_vol = "0.65" if ch == "FC" else "0.80"
             cmds.append(["wpctl", "set-volume", bt_id, hw_vol])
             cmds.append(["wpctl", "set-mute", bt_id, "0"])
 

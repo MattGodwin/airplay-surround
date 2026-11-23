@@ -342,6 +342,13 @@
       a0 = 1 + alpha;
       a1 = -2 * cosW0;
       a2 = 1 - alpha;
+    } else if (type === "lowpass") {
+      b0 = (1 - cosW0) / 2;
+      b1 = 1 - cosW0;
+      b2 = (1 - cosW0) / 2;
+      a0 = 1 + alpha;
+      a1 = -2 * cosW0;
+      a2 = 1 - alpha;
     } else if (type === "peaking") {
       b0 = 1 + alpha * A;
       b1 = -2 * cosW0;
@@ -403,14 +410,24 @@
     });
 
     const pts = [];
+    const boomPts = [];
     const ghostPts = [];
     const steps = 120;
+    const fcMode = state.settings?.fc_mode || "center_sub";
+    const fcXover = Number(state.settings?.fc_crossover_hz || 130);
+    const fcSubDb = Number(state.settings?.fc_sub_db ?? 2.0);
+    const fcCtrDb = Number(state.settings?.fc_center_db ?? -5.0);
+    const fcPeak = Math.max(fcSubDb, fcCtrDb, 0);
+    const subLin = fcMode === "center_only" ? 0 : (fcMode === "sub_only" ? 1 : Math.pow(10, (fcSubDb - fcPeak) / 20));
+    const ctrLin = fcMode === "sub_only" ? 0 : (fcMode === "center_only" ? 1 : Math.pow(10, (fcCtrDb - fcPeak) / 20));
+
     for (let i = 0; i <= steps; i++) {
       const f = fMin * Math.pow(fMax / fMin, i / steps);
       let db = 0;
       if (eqDraft.enabled) {
         db += Number(eqDraft.preamp_db || 0);
-        if (eqDraft.hpf_enabled) db += biquadMagDb("highpass", eqDraft.hpf_hz, 0.707, 0, f);
+        // True 24 dB/oct LR4 high-pass (2x cascaded 12 dB/oct Butterworth)
+        if (eqDraft.hpf_enabled) db += 2 * biquadMagDb("highpass", eqDraft.hpf_hz, 0.707, 0, f);
         bands.forEach((b) => {
           const g = Number(eqDraft.bands[b.key] || 0);
           if (Math.abs(g) > 0.01) db += biquadMagDb(b.type, b.freq, b.q, g, f);
@@ -418,12 +435,25 @@
       }
       pts.push([xForFreq(f), yForDb(db)]);
       ghostPts.push([xForFreq(f), yForDb(kallsupRawAcousticsDb(f))]);
+
+      // Boom 2 parallel 2-way LR4 response curve
+      const subMagDb = biquadMagDb("highpass", 32, 0.707, 0, f) + 2 * biquadMagDb("lowpass", fcXover, 0.707, 0, f);
+      const ctrMagDb = 2 * biquadMagDb("highpass", fcXover, 0.707, 0, f)
+        + biquadMagDb("peaking", 2500, 1.1, 1.5, f)
+        + biquadMagDb("lowpass", 5500, 0.707, 0, f);
+      const boomAmp = subLin * Math.pow(10, subMagDb / 20) + ctrLin * Math.pow(10, ctrMagDb / 20);
+      const boomDb = 20 * Math.log10(Math.max(1e-4, boomAmp));
+      boomPts.push([xForFreq(f), yForDb(boomDb)]);
     }
 
     const dCurve = pts.map(([x, y], idx) => `${idx === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
     const zeroY = yForDb(0).toFixed(1);
     $("eq-curve-path").setAttribute("d", dCurve);
     $("eq-area-path").setAttribute("d", `${dCurve} L${pts[pts.length - 1][0].toFixed(1)},${zeroY} L${pts[0][0].toFixed(1)},${zeroY} Z`);
+    if ($("eq-boom-path")) {
+      const showBoom = Boolean(state.speakers?.FC?.configured);
+      $("eq-boom-path").setAttribute("d", showBoom ? boomPts.map(([x, y], idx) => `${idx === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ") : "");
+    }
 
     const showGhost = $("eq-show-ghost").checked;
     $("eq-kallsup-ghost").setAttribute("d", showGhost ? ghostPts.map(([x, y], idx) => `${idx === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ") : "");
@@ -479,14 +509,11 @@
     });
 
     const curPreset = presets[eqDraft.preset];
-    const boomAutoActive = Boolean(state.settings?.eq?.active_mode === "boom" && !eqDirty);
+    const boomAutoActive = Boolean(state.settings?.eq?.active_mode === "boom");
     if ($("eq-auto-boom")) $("eq-auto-boom").checked = Boolean(eqDraft.auto_boom !== false);
-    $("eq-preset-name").textContent = boomAutoActive
-      ? "Auto · With Boom 2"
-      : (curPreset ? curPreset.name : "Custom");
-    $("eq-preset-desc").textContent = boomAutoActive
-      ? `Boom 2 connected: KALLSUP satellites auto-switched to ${state.settings.eq.effective.hpf_hz} Hz HPF Satellite EQ (clean bass handover, zero mud). Automatically restores ${curPreset ? curPreset.name : "Solo EQ"} when Boom 2 disconnects.`
-      : (curPreset ? curPreset.description : "Custom 5-band curve — tap Apply EQ to load into PipeWire.");
+    $("eq-preset-name").textContent = curPreset ? curPreset.name : "Custom";
+    $("eq-preset-desc").textContent = (curPreset ? curPreset.description : "Custom 5-band KALLSUP curve (updates live with zero audio drop).")
+      + (boomAutoActive ? ` · Boom 2 LR4 crossover active at ${state.settings.fc_crossover_hz || 130} Hz.` : "");
 
     const bands = state.eq_bands || [];
     if (!eqBandsInitialized) {
@@ -504,16 +531,17 @@
         `;
         root.appendChild(row);
         const inp = $(`eq-band-${b.key}`);
+        trackControlDrag(inp);
         inp.addEventListener("input", () => {
           const v = Number(inp.value);
           eqDraft.bands[b.key] = v;
           eqDraft.preset = "custom";
-          eqDirty = true;
+          eqDirty = false;
           $(`eq-bval-${b.key}`).textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} dB`;
           $("eq-preset-name").textContent = "Custom";
-          $("eq-dirty-badge").textContent = "Unsaved changes";
-          $("eq-dirty-badge").classList.add("accent-text");
+          $("eq-dirty-badge").textContent = "Live · Zero-Drop";
           renderEqGraph();
+          debounce("eq-live", () => saveSettings({ eq: eqDraft }), 140);
         });
       });
       eqBandsInitialized = true;
@@ -1055,6 +1083,22 @@
       $("fc-crossover").value = fchz;
       $("fc-crossover-val").textContent = `${fchz} Hz`;
     }
+    if ($("eq-fc-xover") && !isControlBusy($("eq-fc-xover"))) {
+      const fchz = s.fc_crossover_hz || 130;
+      $("eq-fc-xover").value = fchz;
+      $("eq-fc-xover-val").textContent = `${fchz} Hz`;
+      if ($("eq-boom-badge")) $("eq-boom-badge").textContent = `LR4 · ${fchz} Hz`;
+    }
+    if ($("eq-fc-sub") && !isControlBusy($("eq-fc-sub"))) {
+      const sdb = Number(s.fc_sub_db ?? 2.0);
+      $("eq-fc-sub").value = sdb;
+      $("eq-fc-sub-val").textContent = `${sdb >= 0 ? "+" : ""}${sdb.toFixed(1)} dB`;
+    }
+    if ($("eq-fc-center") && !isControlBusy($("eq-fc-center"))) {
+      const cdb = Number(s.fc_center_db ?? -5.0);
+      $("eq-fc-center").value = cdb;
+      $("eq-fc-center-val").textContent = `${cdb >= 0 ? "+" : ""}${cdb.toFixed(1)} dB`;
+    }
     if ($("fc-trim") && !isControlBusy($("fc-trim"))) {
       const ft = Number((s.speakers && s.speakers.FC && s.speakers.FC.trim_db) || 0);
       $("fc-trim").value = ft;
@@ -1306,50 +1350,90 @@
       if (!eqDraft) return;
       eqDraft.hpf_enabled = $("eq-hpf-enabled").checked;
       eqDraft.preset = "custom";
-      eqDirty = true;
+      eqDirty = false;
       renderEqControls();
+      saveSettings({ eq: eqDraft }, eqDraft.hpf_enabled ? "High-pass on" : "High-pass off");
     });
     $("eq-hpf-hz").addEventListener("input", (e) => {
       if (!eqDraft) return;
       eqDraft.hpf_hz = Number(e.target.value);
       eqDraft.preset = "custom";
-      eqDirty = true;
+      eqDirty = false;
       $("eq-hpf-hz-val").textContent = `${eqDraft.hpf_hz} Hz`;
-      $("eq-dirty-badge").textContent = "Unsaved changes";
-      $("eq-dirty-badge").classList.add("accent-text");
       renderEqGraph();
+      debounce("eq-live", () => saveSettings({ eq: eqDraft }), 140);
     });
     $("eq-preamp").addEventListener("input", (e) => {
       if (!eqDraft) return;
       eqDraft.preamp_db = Number(e.target.value);
-      eqDirty = true;
+      eqDirty = false;
       $("eq-preamp-val").textContent = `${eqDraft.preamp_db.toFixed(1)} dB`;
-      $("eq-dirty-badge").textContent = "Unsaved changes";
-      $("eq-dirty-badge").classList.add("accent-text");
       renderEqGraph();
+      debounce("eq-live", () => saveSettings({ eq: eqDraft }), 140);
     });
     $("eq-auto-preamp-btn").addEventListener("click", () => {
       if (!eqDraft) return;
       const maxBoost = Math.max(0, ...Object.values(eqDraft.bands).map(Number));
       eqDraft.preamp_db = Math.max(-12, Math.min(0, -Math.ceil(maxBoost * 2) / 2));
-      eqDirty = true;
+      eqDirty = false;
       renderEqControls();
-      showToast(`Preamp set to ${eqDraft.preamp_db.toFixed(1)} dB`);
+      saveSettings({ eq: eqDraft }, `Preamp set to ${eqDraft.preamp_db.toFixed(1)} dB`);
     });
     $("eq-reset-bands-btn").addEventListener("click", () => {
       if (!eqDraft) return;
       Object.keys(eqDraft.bands).forEach((k) => { eqDraft.bands[k] = 0.0; });
       eqDraft.preamp_db = 0.0;
       eqDraft.preset = "custom";
-      eqDirty = true;
+      eqDirty = false;
       renderEqControls();
+      saveSettings({ eq: eqDraft }, "Bands reset to 0 dB");
     });
     $("eq-apply-btn").addEventListener("click", async () => {
       if (!eqDraft) return;
-      await saveSettings({ eq: eqDraft }, "EQ applied");
+      await saveSettings({ eq: eqDraft }, "EQ saved");
       eqDirty = false;
       renderEqControls();
     });
+
+    if ($("eq-fc-sub")) {
+      $("eq-fc-sub").addEventListener("input", (e) => {
+        const v = Number(e.target.value);
+        $("eq-fc-sub-val").textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} dB`;
+        if (state) state.settings.fc_sub_db = v;
+        renderEqGraph();
+        debounce("fc-sub", () => saveSettings({ fc_sub_db: v }), 140);
+      });
+    }
+    if ($("eq-fc-center")) {
+      $("eq-fc-center").addEventListener("input", (e) => {
+        const v = Number(e.target.value);
+        $("eq-fc-center-val").textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} dB`;
+        if (state) state.settings.fc_center_db = v;
+        renderEqGraph();
+        debounce("fc-center", () => saveSettings({ fc_center_db: v }), 140);
+      });
+    }
+    if ($("eq-fc-xover")) {
+      $("eq-fc-xover").addEventListener("input", (e) => {
+        const hz = Number(e.target.value);
+        $("eq-fc-xover-val").textContent = `${hz} Hz`;
+        if ($("eq-boom-badge")) $("eq-boom-badge").textContent = `LR4 · ${hz} Hz`;
+        if ($("fc-crossover")) {
+          $("fc-crossover").value = hz;
+          $("fc-crossover-val").textContent = `${hz} Hz`;
+        }
+        if (state) {
+          state.settings.fc_crossover_hz = hz;
+          if (state.settings.eq?.active_mode === "boom" && eqDraft) {
+            eqDraft.hpf_hz = hz;
+            $("eq-hpf-hz").value = hz;
+            $("eq-hpf-hz-val").textContent = `${hz} Hz`;
+          }
+        }
+        renderEqGraph();
+        debounce("fc-xover", () => saveSettings({ fc_crossover_hz: hz }), 140);
+      });
+    }
 
     $("lipsync").addEventListener("input", (e) => updateSyncViz(Number(e.target.value)));
     $("lipsync").addEventListener("change", (e) => {

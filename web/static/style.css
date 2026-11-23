@@ -588,6 +588,15 @@ input[type="range"]::-moz-range-thumb {
   stroke-linejoin: round;
 }
 
+.eq-boom-path {
+  fill: none;
+  stroke: var(--ok);
+  stroke-width: 1.75;
+  stroke-opacity: 0.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .eq-hpf-line {
   stroke: #8a93a2;
   stroke-width: 1;
@@ -626,6 +635,7 @@ input[type="range"]::-moz-range-thumb {
 }
 
 .swatch.accent { background: var(--accent); }
+.swatch.ok { background: var(--ok); }
 .swatch.muted { background: var(--muted); }
 
 .preset-grid {

@@ -249,13 +249,14 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         self.assertIn("kallsup_dialogue", status["eq_presets"])
         self.assertIn("balanced", status["stability_profiles"])
 
-        # Applying an EQ preset persists all band values + HPF + preamp and reloads filter-chain WITHOUT restarting Shairport/AirPlay
+        # Applying an EQ preset persists all band values + HPF + preamp and updates LIVE via pw-cli (zero reload, zero drop!)
         code, res, _ = self._req("/api/settings", method="POST", body={"eq": {"preset": "kallsup_music"}})
         self.assertEqual(code, 200)
         self.assertEqual(res["settings"]["eq"]["preset"], "kallsup_music")
-        self.assertEqual(res["settings"]["eq"]["hpf_hz"], 90)
-        self.assertEqual(res["settings"]["eq"]["bands"]["160"], 4.5)
-        self.assertIn("--render-pipewire", res["applied_flags"])
+        self.assertEqual(res["settings"]["eq"]["hpf_hz"], 95)
+        self.assertEqual(res["settings"]["eq"]["bands"]["160"], 2.5)
+        self.assertIn("--apply-live", res["applied_flags"])
+        self.assertNotIn("--restart-pipewire", res["applied_flags"])
         self.assertNotIn("--restart-shairport", res["applied_flags"])
 
         # Custom EQ bands switch preset to "custom"
@@ -307,17 +308,21 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertTrue(any("surround-demo.py" in " ".join(c) and "--stop" in c for c in self.commands))
 
-        # Center Front / Sub (FC - Soundcore Boom 2) settings & assignment
+        # Center Front / Sub (FC - Soundcore Boom 2) 2-way LR4 settings & assignment (all live!)
         code, res, _ = self._req(
             "/api/settings",
             method="POST",
-            body={"fc_mode": "sub_only", "fc_crossover_hz": 120, "speakers": {"FC": {"trim_db": 2.0, "delay_ms": 15}}},
+            body={"fc_mode": "sub_only", "fc_crossover_hz": 120, "fc_sub_db": 3.5, "fc_center_db": -6.0, "speakers": {"FC": {"trim_db": 2.0, "delay_ms": 15}}},
         )
         self.assertEqual(code, 200)
         self.assertEqual(res["settings"]["fc_mode"], "sub_only")
         self.assertEqual(res["settings"]["fc_crossover_hz"], 120)
+        self.assertEqual(res["settings"]["fc_sub_db"], 3.5)
+        self.assertEqual(res["settings"]["fc_center_db"], -6.0)
         self.assertEqual(res["settings"]["speakers"]["FC"]["trim_db"], 2.0)
         self.assertEqual(res["settings"]["speakers"]["FC"]["delay_ms"], 15)
+        self.assertIn("--apply-live", res["applied_flags"])
+        self.assertNotIn("--restart-pipewire", res["applied_flags"])
 
         code, res, _ = self._req(
             "/api/bluetooth/assign",

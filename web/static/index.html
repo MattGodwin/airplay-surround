@@ -280,34 +280,68 @@
           </div>
 
           <div class="eq-graph-wrap">
-            <svg id="eq-svg" viewBox="0 0 360 160" class="eq-svg" role="img" aria-label="Parametric EQ frequency response">
+            <svg id="eq-svg" viewBox="0 0 360 160" class="eq-svg" role="img" aria-label="Parametric EQ and Boom 2 LR4 crossover response">
               <g id="eq-grid"></g>
               <path id="eq-kallsup-ghost" class="eq-ghost-path" d=""/>
+              <path id="eq-boom-path" class="eq-boom-path" d=""/>
               <path id="eq-area-path" class="eq-area-path" d=""/>
               <path id="eq-curve-path" class="eq-curve-path" d=""/>
               <line id="eq-hpf-line" x1="0" y1="12" x2="0" y2="136" class="eq-hpf-line"/>
               <g id="eq-handles"></g>
             </svg>
             <div class="eq-legend">
-              <span class="legend-item"><i class="swatch accent"></i>EQ Curve</span>
-              <span class="legend-item"><i class="swatch muted"></i>HPF</span>
+              <span class="legend-item"><i class="swatch accent"></i>KALLSUPs</span>
+              <span class="legend-item"><i class="swatch ok"></i>Boom 2</span>
+              <span class="legend-item"><i class="swatch muted"></i>LR4 Xover</span>
               <label class="check-inline">
                 <input type="checkbox" id="eq-show-ghost" checked />
-                KALLSUP raw curve
+                Raw cube
               </label>
             </div>
           </div>
 
           <div class="bar-between mt-12">
-            <label class="check-inline" title="Automatically switch KALLSUP cubes to high-passed Satellite EQ when Boom 2 connects">
+            <label class="check-inline" title="Automatically track KALLSUP 24 dB/oct LR4 high-pass to match Boom 2 crossover while keeping your EQ bands active">
               <input type="checkbox" id="eq-auto-boom" checked />
-              Auto Boom 2 EQ
+              Auto Boom 2 Crossover
             </label>
-            <span id="eq-dirty-badge" class="meta-mono">Applied</span>
+            <span id="eq-dirty-badge" class="meta-mono">Live · Zero-Drop</span>
           </div>
           <div class="two-col mt-12">
             <button type="button" id="eq-auto-preamp-btn" class="btn sm">Auto Preamp</button>
-            <button type="button" id="eq-apply-btn" class="btn sm primary">Apply EQ</button>
+            <button type="button" id="eq-apply-btn" class="btn sm primary">Save EQ</button>
+          </div>
+        </article>
+
+        <!-- Boom 2 Dedicated Sub-Bass & Center Voice EQ -->
+        <article class="card">
+          <div class="card-head">
+            <h2>Boom 2 Sub &amp; Center</h2>
+            <span class="meta-mono" id="eq-boom-badge">LR4 · 130 Hz</span>
+          </div>
+          <p class="help-text">Independent 2-way crossover inside Boom 2: boost deep bass without muddying vocals or overpowering front stereo width.</p>
+          <div class="stack-12">
+            <div class="slider-field">
+              <div class="field-head">
+                <label for="eq-fc-sub">Sub-Bass (32–130 Hz)</label>
+                <output id="eq-fc-sub-val" class="meta-mono">+2.0 dB</output>
+              </div>
+              <input id="eq-fc-sub" type="range" min="-12" max="9" step="0.5" value="2.0" />
+            </div>
+            <div class="slider-field">
+              <div class="field-head">
+                <label for="eq-fc-center">Center Voice (130 Hz–5.5 kHz)</label>
+                <output id="eq-fc-center-val" class="meta-mono">-5.0 dB</output>
+              </div>
+              <input id="eq-fc-center" type="range" min="-18" max="6" step="0.5" value="-5.0" />
+            </div>
+            <div class="slider-field">
+              <div class="field-head">
+                <label for="eq-fc-xover">LR4 Crossover Frequency</label>
+                <output id="eq-fc-xover-val" class="meta-mono">130 Hz</output>
+              </div>
+              <input id="eq-fc-xover" type="range" min="60" max="200" step="5" value="130" />
+            </div>
           </div>
         </article>
 
