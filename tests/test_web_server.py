@@ -249,14 +249,14 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         self.assertIn("kallsup_dialogue", status["eq_presets"])
         self.assertIn("balanced", status["stability_profiles"])
 
-        # Applying an EQ preset persists all band values + HPF + preamp and restarts PipeWire/Shairport
+        # Applying an EQ preset persists all band values + HPF + preamp and reloads filter-chain WITHOUT restarting Shairport/AirPlay
         code, res, _ = self._req("/api/settings", method="POST", body={"eq": {"preset": "kallsup_music"}})
         self.assertEqual(code, 200)
         self.assertEqual(res["settings"]["eq"]["preset"], "kallsup_music")
         self.assertEqual(res["settings"]["eq"]["hpf_hz"], 90)
         self.assertEqual(res["settings"]["eq"]["bands"]["160"], 4.5)
         self.assertIn("--render-pipewire", res["applied_flags"])
-        self.assertIn("--render-shairport", res["applied_flags"])
+        self.assertNotIn("--restart-shairport", res["applied_flags"])
 
         # Custom EQ bands switch preset to "custom"
         code, res, _ = self._req(

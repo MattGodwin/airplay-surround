@@ -598,7 +598,8 @@ class SurroundBackend:
                     if "preset" not in eq_in:
                         updates["EQ_PRESET"] = "custom"
             need_pw_restart = True
-            need_sp_restart = True
+            # Note: shairport-sync always targets persistent quad_sink (EQ runs downstream in filter-chain),
+            # so changing EQ never needs to restart shairport-sync or interrupt an active AirPlay session.
 
         if "room" in payload and isinstance(payload["room"], dict):
             rm = payload["room"]
