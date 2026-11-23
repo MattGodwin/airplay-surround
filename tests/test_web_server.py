@@ -355,18 +355,24 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         code, res, _ = self._req("/api/action", method="POST", body={"action": "sync_clicks_stop"})
         self.assertEqual(code, 200)
 
-        # Synthetic 5-speaker phone-mic recording test (verifies ±1 ms accuracy)
-        import array, base64, importlib.util
+        # Synthetic 5-speaker phone-mic recording test with double-chirp FL anchor (verifies ±1 ms accuracy)
+        import array, importlib.util
         spec = importlib.util.spec_from_file_location("sync_tools", str(REPO_DIR / "scripts" / "sync-tools.py"))
         sync_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(sync_mod)
         sr = 48000
         chirp = sync_mod.generate_chirp(sr)
-        rec = array.array("h", [0] * int(sr * 5.6))
-        # Simulate FL=0ms, FR=+10ms, RL=+30ms, RR=+20ms, FC=-90ms (Boom 2 faster!)
+        rec = array.array("h", [0] * int(sr * 6.4))
+        # Simulate realistic 1.35s startup delay + FL=0ms, FR=+10ms, RL=+30ms, RR=+20ms, FC=-90ms (Boom 2 faster!)
         offsets = {"FL": 0, "FR": 10, "RL": 30, "RR": 20, "FC": -90}
-        for idx, ch in enumerate(sync_mod.CHIRP_ORDER):
-            start = int((0.600 + idx * sync_mod.CHIRP_STEP_S + offsets[ch] / 1000.0) * sr)
+        t_anchor = 1.350
+        # Place FL double-chirp anchor (0.0s and +0.300s) + FR/RL/RR/FC
+        for dt_s in (0.0, sync_mod.ANCHOR_PAIR_GAP_S):
+            start = int((t_anchor + dt_s) * sr)
+            for j, val in enumerate(chirp):
+                rec[start + j] = int(val * 22000)
+        for ch in ("FR", "RL", "RR", "FC"):
+            start = int((t_anchor + sync_mod.CHIRP_OFFSETS_S[ch] + offsets[ch] / 1000.0) * sr)
             for j, val in enumerate(chirp):
                 rec[start + j] = int(val * 22000)
         res_sync = sync_mod.analyze_phone_recording(
@@ -374,7 +380,6 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         )
         self.assertTrue(res_sync["ok"])
         self.assertEqual(res_sync["detected_count"], 5)
-        # Slowest is RL (+30 ms), so FC (-90 ms) should get ~120 ms delay, FL ~30 ms, RR ~10 ms, FR ~20 ms, RL 0 ms
         nd = res_sync["new_delays_ms"]
         self.assertAlmostEqual(nd["RL"], 0, delta=2)
         self.assertAlmostEqual(nd["FL"], 30, delta=2)

@@ -670,9 +670,9 @@
       source.connect(proc);
       proc.connect(audioCtx.destination);
 
-      // Start 5-chirp probe on Pi while recording from phone mic
+      // Start 5-chirp probe on Pi while recording 6.4s from phone mic (covers startup + 5.1s probe + BT latency)
       await api("/api/sync/chirp", { method: "POST", body: JSON.stringify({}) });
-      await new Promise((resolve) => setTimeout(resolve, 5700));
+      await new Promise((resolve) => setTimeout(resolve, 6400));
 
       proc.disconnect();
       source.disconnect();
