@@ -27,8 +27,23 @@ for cidr in 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12 fe80::/10 fc00::/7; do
   sudo ufw allow from "$cidr" to any port "$WEB_PORT" proto tcp comment 'AirPlay Surround Web UI (LAN)'
 done
 
-# mDNS / Bonjour discovery
+# mDNS / Bonjour discovery + IGMP multicast snooping (required for routers to forward AirPlay 2 mDNS to iPhones)
 sudo ufw allow 5353/udp comment 'mDNS / Avahi'
+if [[ -f /etc/ufw/before.rules ]] && ! sudo grep -q -- '-p igmp -j ACCEPT' /etc/ufw/before.rules; then
+  backup_file /etc/ufw/before.rules 1
+  sudo python3 - /etc/ufw/before.rules <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+marker = "# allow MULTICAST mDNS for service discovery"
+rule = "# allow IGMP for LAN mDNS / AirPlay 2 multicast snooping (airplay-surround)\n-A ufw-before-input -p igmp -j ACCEPT\n\n"
+if marker in txt:
+    txt = txt.replace(marker, rule + marker, 1)
+else:
+    txt = txt.replace("COMMIT", rule + "COMMIT", 1)
+p.write_text(txt, encoding="utf-8")
+PY
+fi
 
 # NQPTP (Precision Time Protocol timing required for AirPlay 2)
 sudo ufw allow 319:320/udp comment 'NQPTP AirPlay 2 clock sync'

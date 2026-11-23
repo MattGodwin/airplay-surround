@@ -149,7 +149,8 @@ monitor.bluez.rules = [
     ]
     actions = {
       update-props = {
-        api.alsa.headroom = ${BT_HEADROOM_SAMPLES:-2048}
+        resample.quality = 10
+        dither.method = "triangular"
         session.suspend-timeout-seconds = 0
       }
     }
@@ -170,8 +171,8 @@ SPA_OVERRIDE_DIR="/usr/local/lib/airplay-surround-spa"
 SPA_SBC_SO="${SPA_OVERRIDE_DIR}/bluez5/libspa-codec-bluez5-sbc.so"
 SPA_VER_STAMP="${SPA_OVERRIDE_DIR}/.pw-version"
 
-if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" != "${PW_UPSTREAM_VER}-mono18" ]]; then
-  log_info "Building multi-SBC SPA plugin for PipeWire ${PW_UPSTREAM_VER} (Mono bitpool 18)..."
+if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" != "${PW_UPSTREAM_VER}-mono17-2dh3" ]]; then
+  log_info "Building multi-SBC SPA plugin for PipeWire ${PW_UPSTREAM_VER} (Mono bitpool 17, 1:1 2-DH3 353B packets)..."
   if ! dpkg -s libsbc-dev >/dev/null 2>&1 || ! dpkg -s libspa-0.2-dev >/dev/null 2>&1; then
     sudo apt-get update -qq
     sudo apt-get install -y -qq libsbc-dev libspa-0.2-dev
@@ -186,10 +187,14 @@ if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" 
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 src = p.read_text(encoding="utf-8")
-# Cap mono default bitpool to 18 (~132 kbps mono = ~264 kbps stereo equiv, 14 frames = 37.3 ms/pkt)
-# Cuts Bluetooth RF airtime & HCI ACL packet rate by ~22% so 5 concurrent speakers run with 0 stalls.
-src = src.replace("return xq ? 39 : 29;", "return xq ? 39 : 18;")
-src = src.replace("return xq ? 43 : 32;", "return xq ? 43 : 18;")
+# Cap mono default bitpool to 17 (~126 kbps mono = ~252 kbps stereo equiv, 42 B/frame)
+# and cap packet MTU to 355 B so 8 frames (= 1024 samples = 21.33 ms = 1:1 PipeWire quantum)
+# fit into a single unfragmented 3-slot 2-DH3 packet (353 B ACL <= 367 B) with zero sawtooth jitter.
+src = src.replace("return xq ? 39 : 29;", "return xq ? 39 : 17;")
+src = src.replace("return xq ? 43 : 32;", "return xq ? 43 : 17;")
+if "this->mtu = mtu;" not in src:
+    raise SystemExit("Unexpected a2dp-codec-sbc.c mtu assignment")
+src = src.replace("this->mtu = mtu;", "this->mtu = (mtu > 355) ? 355 : mtu;", 1)
 target = 'MEDIA_CODEC_EXPORT_DEF(\n\t"sbc",\n\t&a2dp_codec_sbc,\n\t&a2dp_codec_sbc_xq\n);'
 if target not in src:
     raise SystemExit("Unexpected a2dp-codec-sbc.c export block")
@@ -245,9 +250,9 @@ PY
     $(pkg-config --libs sbc) -lm
   sudo install -d "${SPA_OVERRIDE_DIR}/bluez5"
   sudo install -m 0644 "${SBC_BUILD_DIR}/libspa-codec-bluez5-sbc.so" "$SPA_SBC_SO"
-  printf '%s\n' "${PW_UPSTREAM_VER}-mono18" | sudo tee "$SPA_VER_STAMP" >/dev/null
+  printf '%s\n' "${PW_UPSTREAM_VER}-mono17-2dh3" | sudo tee "$SPA_VER_STAMP" >/dev/null
   rm -rf "$SBC_BUILD_DIR"
-  log_ok "Built and installed ${SPA_SBC_SO} (PipeWire ${PW_UPSTREAM_VER}, mono18)"
+  log_ok "Built and installed ${SPA_SBC_SO} (PipeWire ${PW_UPSTREAM_VER}, mono17 1:1 2-DH3)"
 else
   log_ok "Multi-SBC SPA plugin already installed for PipeWire ${PW_UPSTREAM_VER}"
 fi

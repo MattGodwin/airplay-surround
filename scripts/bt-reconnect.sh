@@ -98,7 +98,7 @@ if [[ "${EQ_AUTO_BOOM:-1}" == "1" && -n "${SPEAKER_FC_MAC:-}" ]]; then
 fi
 
 if [[ $RECONNECTED -gt 0 ]]; then
-  # Maintain non-overlapping AFH channels across dual adapters + robust 2-Mbps EDR (disable fragile 3-Mbps 8-DPSK)
+  # Maintain non-overlapping AFH channels across dual adapters + 3-slot 2-DH3 packets (0xfe1c, matches 353B SBC MTU 1:1)
   if [[ -e /sys/class/bluetooth/hci0 && -e /sys/class/bluetooth/hci1 ]]; then
     sudo -n hcitool -i hci0 cmd 0x03 0x003f 0xff 0xff 0xff 0xff 0x3f 0x00 0x00 0x00 0x00 0x00 >/dev/null 2>&1 || true
     sudo -n hcitool -i hci1 cmd 0x03 0x003f 0x00 0x00 0x00 0x00 0x00 0xfe 0xff 0xff 0xff 0x7f >/dev/null 2>&1 || true
@@ -107,7 +107,7 @@ if [[ $RECONNECTED -gt 0 ]]; then
     [[ -e "/sys/class/bluetooth/${hci_name}" ]] || continue
     for h in $(hcitool -i "$hci_name" con 2>/dev/null | awk '/handle/ {for(i=1;i<=NF;i++) if($i=="handle") print $(i+1)}'); do
       hx="$(printf '0x%02x' "$h")"
-      sudo -n hcitool -i "$hci_name" cmd 0x01 0x000f "$hx" 0x00 0x1c 0xee >/dev/null 2>&1 || true
+      sudo -n hcitool -i "$hci_name" cmd 0x01 0x000f "$hx" 0x00 0x1c 0xfe >/dev/null 2>&1 || true
     done
   done
 fi
