@@ -430,9 +430,10 @@ EOF
           # Subtle front stereo widening (0.88*L - 0.10*R) expands stage wider than screen while Boom 2 anchors center
           { type = builtin name = front_fl   label = mixer       control = { "Gain 1" = 0.88 "Gain 2" = -0.10 } }
           { type = builtin name = front_fr   label = mixer       control = { "Gain 1" = -0.10 "Gain 2" = 0.88 } }
-          # Pure Dolby-style side extraction cancels centered dialogue (L==R) from rears
-          { type = builtin name = diff_rl    label = mixer       control = { "Gain 1" = 0.55 "Gain 2" = -0.55 } }
-          { type = builtin name = diff_rr    label = mixer       control = { "Gain 1" = -0.55 "Gain 2" = 0.55 } }
+          # Side-dominant surround extraction (0.72*L - 0.28*R): full 1.0 stereo surround separation while keeping
+          # a gentle -7 dB rear fill on mono/centered dialogue so KALLSUP Class-D rear amps never fall asleep!
+          { type = builtin name = diff_rl    label = mixer       control = { "Gain 1" = 0.72 "Gain 2" = -0.28 } }
+          { type = builtin name = diff_rr    label = mixer       control = { "Gain 1" = -0.28 "Gain 2" = 0.72 } }
           # Cinema rear spectral contour (130 Hz - 6.8 kHz) hides rear box localization & keeps sub anchored up front
           { type = builtin name = rear_hp_rl label = bq_highpass control = { "Freq" = 130.0 "Q" = 0.707 } }
           { type = builtin name = rear_hp_rr label = bq_highpass control = { "Freq" = 130.0 "Q" = 0.707 } }
@@ -498,8 +499,8 @@ EOF
         nodes = [
           { type = builtin name = copy_fl label = copy }
           { type = builtin name = copy_fr label = copy }
-          { type = builtin name = diff_rl label = mixer control = { "Gain 1" = 0.5 "Gain 2" = -0.5 } }
-          { type = builtin name = diff_rr label = mixer control = { "Gain 1" = -0.5 "Gain 2" = 0.5 } }
+          { type = builtin name = diff_rl label = mixer control = { "Gain 1" = 0.68 "Gain 2" = -0.32 } }
+          { type = builtin name = diff_rr label = mixer control = { "Gain 1" = -0.32 "Gain 2" = 0.68 } }
           { type = builtin name = delay_rl label = delay config = { "max-delay" = 0.20 } control = { "Delay (s)" = ${rear_delay_sec} } }
           { type = builtin name = delay_rr label = delay config = { "max-delay" = 0.20 } control = { "Delay (s)" = ${rear_delay_sec} } }
         ]
@@ -842,7 +843,7 @@ PY
   python3 - "$TARGET_SINK" "$MASTER_VOLUME_PCT" "$MASTER_MUTED" "$standby_flag" "$norm_gains_json" "$fc_2way_json" "$eq_live_json" \
     "${DELAY_FL_MS:-0}" "${DELAY_FR_MS:-0}" "${DELAY_RL_MS:-0}" "${DELAY_RR_MS:-0}" "${DELAY_FC_MS:-0}" \
     "${SPEAKER_FL_MAC:-}" "${SPEAKER_FR_MAC:-}" "${SPEAKER_RL_MAC:-}" "${SPEAKER_RR_MAC:-}" "${SPEAKER_FC_MAC:-}" <<'PY'
-import json, subprocess, sys
+import json, subprocess, sys, time
 
 target_sink = sys.argv[1]
 master_pct = max(0.0, min(100.0, float(sys.argv[2])))
@@ -950,6 +951,44 @@ for ch in chs:
 procs = [subprocess.Popen(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for c in cmds]
 for p in procs:
     p.wait()
+
+# PipeWire 1.4.x builtin biquad quirk: b0..a2 recalculate one quantum behind the latest Gain/Freq write.
+# Sending a +0.0001 commit nudge after 1 audio quantum (35 ms > 21.3 ms) guarantees exact live EQ & crossover!
+commit_cmds = []
+if "quad_eq_in" in by_name:
+    commit_cmds.append([
+        "pw-cli", "s", by_name["quad_eq_in"], "Props",
+        (
+            '{ params = [ '
+            f'"eq_preamp:Gain" {eq_live["preamp"] + 0.0001:.4f} '
+            f'"eq_hpf1:Freq" {eq_live["hpf_hz"] + 0.01:.2f} '
+            f'"eq_hpf2:Freq" {eq_live["hpf_hz"] + 0.01:.2f} '
+            f'"eq_b160:Gain" {eq_live["b160"] + 0.0001:.4f} '
+            f'"eq_b350:Gain" {eq_live["b350"] + 0.0001:.4f} '
+            f'"eq_b1000:Gain" {eq_live["b1000"] + 0.0001:.4f} '
+            f'"eq_b3200:Gain" {eq_live["b3200"] + 0.0001:.4f} '
+            f'"eq_b8000:Gain" {eq_live["b8000"] + 0.0001:.4f} '
+            '] }'
+        ),
+    ])
+if "quad_fc_in" in by_name:
+    xover = eq_live["fc_xover"]
+    commit_cmds.append([
+        "pw-cli", "s", by_name["quad_fc_in"], "Props",
+        (
+            '{ params = [ '
+            f'"fc_sub_lp1:Freq" {xover + 0.01:.2f} '
+            f'"fc_sub_lp2:Freq" {xover + 0.01:.2f} '
+            f'"fc_ctr_hp1:Freq" {xover + 0.01:.2f} '
+            f'"fc_ctr_hp2:Freq" {xover + 0.01:.2f} '
+            '] }'
+        ),
+    ])
+if commit_cmds:
+    time.sleep(0.035)
+    cprocs = [subprocess.Popen(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for c in commit_cmds]
+    for p in cprocs:
+        p.wait()
 PY
   log_info "Applied live settings (master=${MASTER_VOLUME_PCT}% muted=${MASTER_MUTED} standby=${standby_flag})"
 }

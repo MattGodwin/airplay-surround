@@ -324,6 +324,25 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         self.assertIn("--apply-live", res["applied_flags"])
         self.assertNotIn("--restart-pipewire", res["applied_flags"])
 
+        # Save, recall, and delete custom EQ + Boom 2 profiles
+        code, res, _ = self._req("/api/eq/profiles", method="POST", body={"name": "Movie Bass"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        pid = res["profile"]["id"]
+        self.assertEqual(res["profile"]["fc_sub_db"], 3.5)
+        self.assertEqual(res["settings"]["eq"]["preset"], f"user:{pid}")
+
+        # Switch away then recall custom profile in 1 tap (restores BOTH KALLSUP EQ and Boom 2 settings!)
+        self._req("/api/settings", method="POST", body={"eq": {"preset": "flat"}, "fc_sub_db": 0.0})
+        code, res, _ = self._req("/api/settings", method="POST", body={"eq": {"preset": f"user:{pid}"}})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["settings"]["eq"]["preset"], f"user:{pid}")
+        self.assertEqual(res["settings"]["fc_sub_db"], 3.5)
+
+        code, res, _ = self._req("/api/eq/profiles/delete", method="POST", body={"id": pid})
+        self.assertEqual(code, 200)
+        self.assertEqual(len(res["custom_eq_profiles"]), 0)
+
         code, res, _ = self._req(
             "/api/bluetooth/assign",
             method="POST",

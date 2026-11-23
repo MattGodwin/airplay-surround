@@ -1,5 +1,6 @@
 # Machine-specific settings (never commit)
 config/*.local
+config/*.local.json
 
 # Secrets, keys, and environment files
 .env

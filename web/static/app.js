@@ -35,6 +35,55 @@
   let confirmTimers = {};
   const activeInputs = new Set();
 
+  // Zero-rubber-banding coalesced live settings queue & version epoch
+  let settingsEpoch = 0;
+  let lastLocalEditTs = 0;
+  let liveQueuePayload = null;
+  let liveFlushTimer = null;
+  let liveSaveInFlight = false;
+
+  function markLocalEdit() {
+    settingsEpoch += 1;
+    lastLocalEditTs = Date.now();
+  }
+
+  function mergeDeep(target, src) {
+    const out = { ...target };
+    for (const [k, v] of Object.entries(src || {})) {
+      if (v && typeof v === "object" && !Array.isArray(v) && out[k] && typeof out[k] === "object" && !Array.isArray(out[k])) {
+        out[k] = mergeDeep(out[k], v);
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+
+  async function flushLiveSettings() {
+    if (liveSaveInFlight || !liveQueuePayload) return;
+    const payload = liveQueuePayload;
+    liveQueuePayload = null;
+    liveSaveInFlight = true;
+    try {
+      const res = await api("/api/settings", { method: "POST", body: JSON.stringify(payload) });
+      if (res.apply_warning) showToast(`Saved (${res.apply_warning})`);
+    } catch (err) {
+      showToast(`Error: ${err.message}`);
+    } finally {
+      liveSaveInFlight = false;
+      if (liveQueuePayload) {
+        flushLiveSettings();
+      }
+    }
+  }
+
+  function queueLiveSettings(patch, delayMs = 50) {
+    markLocalEdit();
+    liveQueuePayload = mergeDeep(liveQueuePayload || {}, patch);
+    clearTimeout(liveFlushTimer);
+    liveFlushTimer = setTimeout(flushLiveSettings, delayMs);
+  }
+
   function escapeHtml(s) {
     return String(s ?? "")
       .replace(/&/g, "&amp;")
@@ -484,36 +533,111 @@
     if (!eqDraft || !state) return;
     $("eq-enabled").checked = Boolean(eqDraft.enabled);
     $("eq-hpf-enabled").checked = Boolean(eqDraft.hpf_enabled);
-    $("eq-hpf-hz").value = eqDraft.hpf_hz;
-    $("eq-hpf-hz-val").textContent = `${eqDraft.hpf_hz} Hz`;
-    $("eq-preamp").value = eqDraft.preamp_db;
-    $("eq-preamp-val").textContent = `${Number(eqDraft.preamp_db).toFixed(1)} dB`;
-    $("eq-dirty-badge").textContent = eqDirty ? "Unsaved changes" : "Applied";
-    $("eq-dirty-badge").classList.toggle("accent-text", eqDirty);
+    if (!isControlBusy($("eq-hpf-hz"))) {
+      $("eq-hpf-hz").value = eqDraft.hpf_hz;
+      $("eq-hpf-hz-val").textContent = `${eqDraft.hpf_hz} Hz`;
+    }
+    if (!isControlBusy($("eq-preamp"))) {
+      $("eq-preamp").value = eqDraft.preamp_db;
+      $("eq-preamp-val").textContent = `${Number(eqDraft.preamp_db).toFixed(1)} dB`;
+    }
+    $("eq-dirty-badge").textContent = "Live · Zero-Drop";
+    $("eq-dirty-badge").classList.remove("accent-text");
 
     const presets = state.eq_presets || {};
+    const customProfiles = Array.isArray(state.custom_eq_profiles) ? state.custom_eq_profiles : [];
     const grid = $("eq-presets-grid");
     grid.innerHTML = "";
+
     Object.entries(presets).forEach(([key, p]) => {
       const card = document.createElement("button");
       card.type = "button";
       card.className = `preset-card ${eqDraft.preset === key ? "active" : ""}`;
-      card.innerHTML = `<div class="preset-card-title">${p.name}</div><div class="preset-card-tag">${p.tag}</div>`;
+      card.innerHTML = `<div class="preset-card-title">${escapeHtml(p.name)}</div><div class="preset-card-tag">${escapeHtml(p.tag)}</div>`;
       card.addEventListener("click", () => {
-        eqDraft = { enabled: true, preset: key, hpf_enabled: p.hpf_enabled, hpf_hz: p.hpf_hz, preamp_db: p.preamp_db, bands: { ...p.bands } };
-        eqDirty = false;
+        clearTimeout(liveFlushTimer);
+        liveQueuePayload = null;
+        markLocalEdit();
+        eqDraft = {
+          ...eqDraft,
+          enabled: true,
+          preset: key,
+          hpf_enabled: p.hpf_enabled,
+          hpf_hz: p.hpf_hz,
+          preamp_db: p.preamp_db,
+          bands: { ...p.bands },
+        };
+        if (state?.settings?.eq) {
+          state.settings.eq = { ...state.settings.eq, ...eqDraft, bands: { ...eqDraft.bands } };
+        }
         renderEqControls();
         saveSettings({ eq: { preset: key, enabled: true } }, `Profile: ${p.name}`);
       });
       grid.appendChild(card);
     });
 
+    customProfiles.forEach((cp) => {
+      const key = `user:${cp.id}`;
+      const wrap = document.createElement("div");
+      wrap.className = "preset-card-wrap";
+      const subTxt = `${cp.fc_sub_db >= 0 ? "+" : ""}${Number(cp.fc_sub_db ?? 2).toFixed(0)} Sub · ${Number(cp.fc_crossover_hz || 130)} Hz`;
+      wrap.innerHTML = `
+        <button type="button" class="preset-card ${eqDraft.preset === key ? "active" : ""}">
+          <div class="preset-card-title">${escapeHtml(cp.name)}</div>
+          <div class="preset-card-tag">Custom · ${escapeHtml(subTxt)}</div>
+        </button>
+        <button type="button" class="preset-del-btn" title="Delete profile" aria-label="Delete ${escapeHtml(cp.name)}">×</button>
+      `;
+      wrap.querySelector(".preset-card").addEventListener("click", () => {
+        clearTimeout(liveFlushTimer);
+        liveQueuePayload = null;
+        markLocalEdit();
+        eqDraft = {
+          ...eqDraft,
+          enabled: true,
+          preset: key,
+          hpf_enabled: Boolean(cp.hpf_enabled),
+          hpf_hz: Number(cp.hpf_hz || 105),
+          preamp_db: Number(cp.preamp_db ?? -2.0),
+          bands: { ...(cp.bands || {}) },
+        };
+        if (state?.settings) {
+          state.settings.eq = { ...state.settings.eq, ...eqDraft, bands: { ...eqDraft.bands } };
+          if (cp.fc_mode) state.settings.fc_mode = cp.fc_mode;
+          if (cp.fc_crossover_hz != null) state.settings.fc_crossover_hz = Number(cp.fc_crossover_hz);
+          if (cp.fc_sub_db != null) state.settings.fc_sub_db = Number(cp.fc_sub_db);
+          if (cp.fc_center_db != null) state.settings.fc_center_db = Number(cp.fc_center_db);
+          syncBoomEqSlidersFromSettings(state.settings);
+        }
+        renderEqControls();
+        saveSettings({ eq: { preset: key, enabled: true } }, `Profile: ${cp.name}`);
+      });
+      wrap.querySelector(".preset-del-btn").addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        try {
+          const res = await api("/api/eq/profiles/delete", { method: "POST", body: JSON.stringify({ id: cp.id }) });
+          if (state) {
+            state.custom_eq_profiles = res.custom_eq_profiles || [];
+            if (eqDraft.preset === key) eqDraft.preset = "custom";
+          }
+          renderEqControls();
+          showToast(`Deleted "${cp.name}"`);
+        } catch (err) {
+          showToast(`Delete failed: ${err.message}`);
+        }
+      });
+      grid.appendChild(wrap);
+    });
+
     const curPreset = presets[eqDraft.preset];
+    const curCustom = customProfiles.find((cp) => `user:${cp.id}` === eqDraft.preset);
     const boomAutoActive = Boolean(state.settings?.eq?.active_mode === "boom");
     if ($("eq-auto-boom")) $("eq-auto-boom").checked = Boolean(eqDraft.auto_boom !== false);
-    $("eq-preset-name").textContent = curPreset ? curPreset.name : "Custom";
-    $("eq-preset-desc").textContent = (curPreset ? curPreset.description : "Custom 5-band KALLSUP curve (updates live with zero audio drop).")
-      + (boomAutoActive ? ` · Boom 2 LR4 crossover active at ${state.settings.fc_crossover_hz || 130} Hz.` : "");
+    $("eq-preset-name").textContent = curCustom ? curCustom.name : (curPreset ? curPreset.name : "Custom");
+    $("eq-preset-desc").textContent = curCustom
+      ? `Custom profile "${curCustom.name}" — saves both KALLSUP 5-band EQ and Boom 2 Sub/Center/Crossover.`
+      : ((curPreset ? curPreset.description : "Custom KALLSUP + Boom 2 curve — type a name below to save it as a 1-tap profile.")
+        + (boomAutoActive ? ` · Boom 2 LR4 crossover active at ${state.settings.fc_crossover_hz || 130} Hz.` : ""));
 
     const bands = state.eq_bands || [];
     if (!eqBandsInitialized) {
@@ -536,12 +660,15 @@
           const v = Number(inp.value);
           eqDraft.bands[b.key] = v;
           eqDraft.preset = "custom";
-          eqDirty = false;
+          if (state?.settings?.eq) {
+            state.settings.eq.bands = { ...eqDraft.bands };
+            state.settings.eq.preset = "custom";
+          }
           $(`eq-bval-${b.key}`).textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} dB`;
           $("eq-preset-name").textContent = "Custom";
-          $("eq-dirty-badge").textContent = "Live · Zero-Drop";
+          document.querySelectorAll("#eq-presets-grid .preset-card.active").forEach((el) => el.classList.remove("active"));
           renderEqGraph();
-          debounce("eq-live", () => saveSettings({ eq: eqDraft }), 140);
+          queueLiveSettings({ eq: { preset: "custom", bands: { [b.key]: v } } }, 50);
         });
       });
       eqBandsInitialized = true;
@@ -550,12 +677,37 @@
     bands.forEach((b) => {
       const v = Number(eqDraft.bands[b.key] || 0);
       const inp = $(`eq-band-${b.key}`);
-      if (inp && document.activeElement !== inp) inp.value = v;
+      if (inp && !isControlBusy(inp)) inp.value = v;
       const out = $(`eq-bval-${b.key}`);
       if (out) out.textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} dB`;
     });
 
     renderEqGraph();
+  }
+
+  function syncBoomEqSlidersFromSettings(s) {
+    if (!s) return;
+    if ($("fc-crossover") && !isControlBusy($("fc-crossover"))) {
+      const fchz = s.fc_crossover_hz || 130;
+      $("fc-crossover").value = fchz;
+      $("fc-crossover-val").textContent = `${fchz} Hz`;
+    }
+    if ($("eq-fc-xover") && !isControlBusy($("eq-fc-xover"))) {
+      const fchz = s.fc_crossover_hz || 130;
+      $("eq-fc-xover").value = fchz;
+      $("eq-fc-xover-val").textContent = `${fchz} Hz`;
+      if ($("eq-boom-badge")) $("eq-boom-badge").textContent = `LR4 · ${fchz} Hz`;
+    }
+    if ($("eq-fc-sub") && !isControlBusy($("eq-fc-sub"))) {
+      const sdb = Number(s.fc_sub_db ?? 2.0);
+      $("eq-fc-sub").value = sdb;
+      $("eq-fc-sub-val").textContent = `${sdb >= 0 ? "+" : ""}${sdb.toFixed(1)} dB`;
+    }
+    if ($("eq-fc-center") && !isControlBusy($("eq-fc-center"))) {
+      const cdb = Number(s.fc_center_db ?? -5.0);
+      $("eq-fc-center").value = cdb;
+      $("eq-fc-center-val").textContent = `${cdb >= 0 ? "+" : ""}${cdb.toFixed(1)} dB`;
+    }
   }
 
   /* ==================== SPEAKERS, SYNC & PAIRING ==================== */
@@ -658,8 +810,9 @@
         const val = Number(trimInput.value);
         $(`trim-val-${ch}`).textContent = `${val >= 0 ? "+" : ""}${val.toFixed(1)} dB`;
         if (state?.speakers?.[ch]) state.speakers[ch].trim_db = val;
+        if (state?.settings?.speakers?.[ch]) state.settings.speakers[ch].trim_db = val;
         renderRoomViz();
-        debounce(`trim-${ch}`, () => saveSettings({ speakers: { [ch]: { trim_db: val } } }), 180);
+        queueLiveSettings({ speakers: { [ch]: { trim_db: val } } }, 50);
       });
 
       const delayInput = $(`delay-${ch}`);
@@ -668,8 +821,9 @@
         const ms = Number(delayInput.value);
         $(`delay-val-${ch}`).textContent = `${ms} ms`;
         if (state?.speakers?.[ch]) state.speakers[ch].delay_ms = ms;
+        if (state?.settings?.speakers?.[ch]) state.settings.speakers[ch].delay_ms = ms;
         renderRoomViz();
-        debounce(`delay-${ch}`, () => saveSettings({ speakers: { [ch]: { delay_ms: ms } } }), 90);
+        queueLiveSettings({ speakers: { [ch]: { delay_ms: ms } } }, 50);
       });
     });
     tuningInitialized = true;
@@ -1036,9 +1190,24 @@
     }, 4000);
   }
 
-  function renderStatus(data) {
-    state = data;
-    const s = data.settings;
+  function renderStatus(data, skipSliders = false) {
+    if (skipSliders && state) {
+      // Preserve local optimistic settings & speaker trim/delay during active drags / recent edits so sliders NEVER rubber-band!
+      const mergedSpeakers = {};
+      CHANNELS.forEach((ch) => {
+        const fresh = (data.speakers && data.speakers[ch]) || {};
+        const prev = (state.speakers && state.speakers[ch]) || {};
+        mergedSpeakers[ch] = {
+          ...fresh,
+          trim_db: prev.trim_db != null ? prev.trim_db : fresh.trim_db,
+          delay_ms: prev.delay_ms != null ? prev.delay_ms : fresh.delay_ms,
+        };
+      });
+      state = { ...data, settings: state.settings, speakers: mergedSpeakers };
+    } else {
+      state = data;
+    }
+    const s = state.settings;
     if (data.power) renderPower(data.power);
 
     $("airplay-title").textContent = s.airplay_name || "Surround Speakers";
@@ -1050,22 +1219,24 @@
     pill.classList.toggle("playing", playing);
     $("airplay-state").textContent = isStandby ? "Off" : (playing ? "Playing" : "Idle");
 
-    if (!isControlBusy($("master-volume"))) {
-      $("master-volume").value = s.master_volume;
-      $("master-volume-val").textContent = s.master_muted ? "Muted" : `${s.master_volume}%`;
-      // PipeWire uses cubic volume mapping: 20*log10((v/100)^3) = 60*log10(v/100)
-      const dbEst = s.master_volume <= 0 ? "-∞" : (60 * Math.log10(s.master_volume / 100)).toFixed(1);
-      $("master-db-val").textContent = `${dbEst} dB`;
-    }
-    $("mute-btn").textContent = s.master_muted ? "Unmute" : "Mute";
-    $("mute-btn").classList.toggle("danger", Boolean(s.master_muted));
+    if (!skipSliders) {
+      if (!isControlBusy($("master-volume"))) {
+        $("master-volume").value = s.master_volume;
+        $("master-volume-val").textContent = s.master_muted ? "Muted" : `${s.master_volume}%`;
+        // PipeWire uses cubic volume mapping: 20*log10((v/100)^3) = 60*log10(v/100)
+        const dbEst = s.master_volume <= 0 ? "-∞" : (60 * Math.log10(s.master_volume / 100)).toFixed(1);
+        $("master-db-val").textContent = `${dbEst} dB`;
+      }
+      $("mute-btn").textContent = s.master_muted ? "Unmute" : "Mute";
+      $("mute-btn").classList.toggle("danger", Boolean(s.master_muted));
 
-    document.querySelectorAll("[data-rear]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.rear === s.rear_preset);
-    });
-    if (!isControlBusy($("rear-gain-slider"))) {
-      $("rear-gain-slider").value = s.rear_gain_db;
-      $("rear-gain-val").textContent = `${s.rear_gain_db >= 0 ? "+" : ""}${Number(s.rear_gain_db).toFixed(1)} dB`;
+      document.querySelectorAll("[data-rear]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.rear === s.rear_preset);
+      });
+      if (!isControlBusy($("rear-gain-slider"))) {
+        $("rear-gain-slider").value = s.rear_gain_db;
+        $("rear-gain-val").textContent = `${s.rear_gain_db >= 0 ? "+" : ""}${Number(s.rear_gain_db).toFixed(1)} dB`;
+      }
     }
 
     // Center / Sub (FC) card state
@@ -1075,37 +1246,19 @@
       fcBadge.textContent = fcSpk.connected ? "Connected" : (fcSpk.configured ? "Offline" : "Unpaired");
       fcBadge.classList.toggle("accent-text", Boolean(fcSpk.connected));
     }
-    document.querySelectorAll("[data-fc-mode]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.fcMode === (s.fc_mode || "center_sub"));
-    });
-    if ($("fc-crossover") && !isControlBusy($("fc-crossover"))) {
-      const fchz = s.fc_crossover_hz || 130;
-      $("fc-crossover").value = fchz;
-      $("fc-crossover-val").textContent = `${fchz} Hz`;
-    }
-    if ($("eq-fc-xover") && !isControlBusy($("eq-fc-xover"))) {
-      const fchz = s.fc_crossover_hz || 130;
-      $("eq-fc-xover").value = fchz;
-      $("eq-fc-xover-val").textContent = `${fchz} Hz`;
-      if ($("eq-boom-badge")) $("eq-boom-badge").textContent = `LR4 · ${fchz} Hz`;
-    }
-    if ($("eq-fc-sub") && !isControlBusy($("eq-fc-sub"))) {
-      const sdb = Number(s.fc_sub_db ?? 2.0);
-      $("eq-fc-sub").value = sdb;
-      $("eq-fc-sub-val").textContent = `${sdb >= 0 ? "+" : ""}${sdb.toFixed(1)} dB`;
-    }
-    if ($("eq-fc-center") && !isControlBusy($("eq-fc-center"))) {
-      const cdb = Number(s.fc_center_db ?? -5.0);
-      $("eq-fc-center").value = cdb;
-      $("eq-fc-center-val").textContent = `${cdb >= 0 ? "+" : ""}${cdb.toFixed(1)} dB`;
-    }
-    if ($("fc-trim") && !isControlBusy($("fc-trim"))) {
-      const ft = Number((s.speakers && s.speakers.FC && s.speakers.FC.trim_db) || 0);
-      $("fc-trim").value = ft;
-      $("fc-trim-val").textContent = `${ft >= 0 ? "+" : ""}${ft.toFixed(1)} dB`;
+    if (!skipSliders) {
+      document.querySelectorAll("[data-fc-mode]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.fcMode === (s.fc_mode || "center_sub"));
+      });
+      syncBoomEqSlidersFromSettings(s);
+      if ($("fc-trim") && !isControlBusy($("fc-trim"))) {
+        const ft = Number((s.speakers && s.speakers.FC && s.speakers.FC.trim_db) || 0);
+        $("fc-trim").value = ft;
+        $("fc-trim-val").textContent = `${ft >= 0 ? "+" : ""}${ft.toFixed(1)} dB`;
+      }
     }
 
-    if (s.room) {
+    if (!skipSliders && s.room) {
       if (!isControlBusy($("room-width"))) {
         $("room-width").value = s.room.width_m;
         $("room-width-val").textContent = `${s.room.width_m.toFixed(1)} m`;
@@ -1120,7 +1273,7 @@
       }
     }
 
-    if (!isControlBusy($("lipsync"))) {
+    if (!skipSliders && !isControlBusy($("lipsync"))) {
       $("lipsync").value = s.lipsync_offset_ms;
       updateSyncViz(s.lipsync_offset_ms);
     }
@@ -1135,7 +1288,7 @@
     const [umLabel, umDesc] = upmixMeta[s.upmix_mode] || upmixMeta.psd;
     $("upmix-mode-label").textContent = umLabel;
     if ($("upmix-mode-desc")) $("upmix-mode-desc").textContent = umDesc;
-    if (document.activeElement !== $("upmix-rear-delay")) {
+    if (!skipSliders && !isControlBusy($("upmix-rear-delay"))) {
       $("upmix-rear-delay").value = s.upmix_rear_delay_ms;
       $("upmix-rear-delay-val").textContent = `${s.upmix_rear_delay_ms} ms`;
     }
@@ -1156,7 +1309,7 @@
     });
     $("stability-desc").textContent = profiles[s.stability_profile]?.description || "";
 
-    if (!eqDirty) {
+    if (!skipSliders && !eqDirty) {
       const eff = s.eq.active_mode === "boom" && s.eq.effective ? s.eq.effective : s.eq;
       eqDraft = {
         enabled: s.eq.enabled,
@@ -1184,16 +1337,17 @@
     renderInspector();
 
     if (!tuningInitialized) initTuningRows(s.speakers || {});
-    else syncTuningSlidersFromState(s.speakers || {});
+    else if (!skipSliders) syncTuningSlidersFromState(s.speakers || {});
   }
 
   async function saveSettings(payload, toastText) {
+    markLocalEdit();
     try {
       const res = await api("/api/settings", { method: "POST", body: JSON.stringify(payload) });
       if (toastText) showToast(toastText);
       if (res.apply_warning) showToast(`Saved (${res.apply_warning})`);
-      if (res.settings && state) {
-        state.settings = res.settings;
+      if (res.settings && state && !liveSaveInFlight && !liveQueuePayload) {
+        state.settings = { ...state.settings, ...res.settings };
         renderRoomViz();
         renderInspector();
       }
@@ -1205,10 +1359,17 @@
   async function refresh() {
     if (refreshInFlight) return;
     refreshInFlight = true;
+    const pollEpoch = settingsEpoch;
     try {
       const data = await api("/api/status");
       showPinGate(false);
-      renderStatus(data);
+      const userBusy =
+        pollEpoch !== settingsEpoch ||
+        liveSaveInFlight ||
+        Boolean(liveQueuePayload) ||
+        activeInputs.size > 0 ||
+        (Date.now() - lastLocalEditTs) < 2200;
+      renderStatus(data, userBusy);
     } catch (_) {
       // Handled by api()
     } finally {
@@ -1244,15 +1405,17 @@
       const v = Number(e.target.value);
       $("insp-trim-val").textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} dB`;
       if (state?.speakers?.[selectedSpeaker]) state.speakers[selectedSpeaker].trim_db = v;
+      if (state?.settings?.speakers?.[selectedSpeaker]) state.settings.speakers[selectedSpeaker].trim_db = v;
       renderRoomViz();
-      debounce(`insp-trim-${selectedSpeaker}`, () => saveSettings({ speakers: { [selectedSpeaker]: { trim_db: v } } }), 160);
+      queueLiveSettings({ speakers: { [selectedSpeaker]: { trim_db: v } } }, 50);
     });
     $("insp-delay").addEventListener("input", (e) => {
       const ms = Number(e.target.value);
       $("insp-delay-val").textContent = `${ms} ms`;
       if (state?.speakers?.[selectedSpeaker]) state.speakers[selectedSpeaker].delay_ms = ms;
+      if (state?.settings?.speakers?.[selectedSpeaker]) state.settings.speakers[selectedSpeaker].delay_ms = ms;
       renderRoomViz();
-      debounce(`insp-delay-${selectedSpeaker}`, () => saveSettings({ speakers: { [selectedSpeaker]: { delay_ms: ms } } }), 90);
+      queueLiveSettings({ speakers: { [selectedSpeaker]: { delay_ms: ms } } }, 50);
     });
 
     const setVol = (v) => {
@@ -1265,7 +1428,7 @@
         state.settings.master_muted = false;
       }
       renderRoomViz();
-      debounce("vol", () => saveSettings({ master_volume: clamped, master_muted: false }), 120);
+      queueLiveSettings({ master_volume: clamped, master_muted: false }, 50);
     };
     $("master-volume").addEventListener("input", (e) => setVol(Number(e.target.value)));
     $("vol-down-btn").addEventListener("click", () => setVol(Number($("master-volume").value) - 5));
@@ -1301,7 +1464,7 @@
       $("rear-gain-val").textContent = `${db >= 0 ? "+" : ""}${db.toFixed(1)} dB`;
       if (state) state.settings.rear_gain_db = db;
       renderRoomViz();
-      debounce("rear-db", () => saveSettings({ rear_gain_db: db }), 150);
+      queueLiveSettings({ rear_gain_db: db }, 50);
     });
 
     const updateRoom = () => {
@@ -1350,50 +1513,79 @@
       if (!eqDraft) return;
       eqDraft.hpf_enabled = $("eq-hpf-enabled").checked;
       eqDraft.preset = "custom";
-      eqDirty = false;
       renderEqControls();
-      saveSettings({ eq: eqDraft }, eqDraft.hpf_enabled ? "High-pass on" : "High-pass off");
+      queueLiveSettings({ eq: { preset: "custom", hpf_enabled: eqDraft.hpf_enabled } }, 40);
     });
     $("eq-hpf-hz").addEventListener("input", (e) => {
       if (!eqDraft) return;
       eqDraft.hpf_hz = Number(e.target.value);
       eqDraft.preset = "custom";
-      eqDirty = false;
+      if (state?.settings?.eq) {
+        state.settings.eq.hpf_hz = eqDraft.hpf_hz;
+        state.settings.eq.preset = "custom";
+      }
       $("eq-hpf-hz-val").textContent = `${eqDraft.hpf_hz} Hz`;
+      $("eq-preset-name").textContent = "Custom";
+      document.querySelectorAll("#eq-presets-grid .preset-card.active").forEach((el) => el.classList.remove("active"));
       renderEqGraph();
-      debounce("eq-live", () => saveSettings({ eq: eqDraft }), 140);
+      queueLiveSettings({ eq: { preset: "custom", hpf_hz: eqDraft.hpf_hz } }, 50);
     });
     $("eq-preamp").addEventListener("input", (e) => {
       if (!eqDraft) return;
       eqDraft.preamp_db = Number(e.target.value);
-      eqDirty = false;
+      if (state?.settings?.eq) state.settings.eq.preamp_db = eqDraft.preamp_db;
       $("eq-preamp-val").textContent = `${eqDraft.preamp_db.toFixed(1)} dB`;
       renderEqGraph();
-      debounce("eq-live", () => saveSettings({ eq: eqDraft }), 140);
+      queueLiveSettings({ eq: { preamp_db: eqDraft.preamp_db } }, 50);
     });
     $("eq-auto-preamp-btn").addEventListener("click", () => {
       if (!eqDraft) return;
       const maxBoost = Math.max(0, ...Object.values(eqDraft.bands).map(Number));
       eqDraft.preamp_db = Math.max(-12, Math.min(0, -Math.ceil(maxBoost * 2) / 2));
-      eqDirty = false;
       renderEqControls();
-      saveSettings({ eq: eqDraft }, `Preamp set to ${eqDraft.preamp_db.toFixed(1)} dB`);
+      saveSettings({ eq: { preamp_db: eqDraft.preamp_db } }, `Preamp set to ${eqDraft.preamp_db.toFixed(1)} dB`);
     });
     $("eq-reset-bands-btn").addEventListener("click", () => {
       if (!eqDraft) return;
       Object.keys(eqDraft.bands).forEach((k) => { eqDraft.bands[k] = 0.0; });
       eqDraft.preamp_db = 0.0;
       eqDraft.preset = "custom";
-      eqDirty = false;
       renderEqControls();
-      saveSettings({ eq: eqDraft }, "Bands reset to 0 dB");
+      saveSettings({ eq: { preset: "custom", preamp_db: 0.0, bands: { ...eqDraft.bands } } }, "Bands reset to 0 dB");
     });
-    $("eq-apply-btn").addEventListener("click", async () => {
-      if (!eqDraft) return;
-      await saveSettings({ eq: eqDraft }, "EQ saved");
-      eqDirty = false;
-      renderEqControls();
-    });
+    if ($("eq-save-profile-open")) {
+      $("eq-save-profile-open").addEventListener("click", () => {
+        const inp = $("eq-profile-name-input");
+        if (inp) {
+          inp.scrollIntoView({ behavior: "smooth", block: "center" });
+          inp.focus();
+        }
+      });
+    }
+    if ($("eq-profile-form")) {
+      $("eq-profile-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const inp = $("eq-profile-name-input");
+        const name = (inp ? inp.value : "").trim();
+        if (!name) return;
+        // Flush any queued live slider tweaks first so the saved profile captures the exact current sliders
+        clearTimeout(liveFlushTimer);
+        await flushLiveSettings();
+        try {
+          const res = await api("/api/eq/profiles", { method: "POST", body: JSON.stringify({ name }) });
+          if (state) {
+            state.custom_eq_profiles = res.custom_eq_profiles || [];
+            if (res.settings) state.settings = { ...state.settings, ...res.settings };
+          }
+          if (eqDraft && res.profile) eqDraft.preset = `user:${res.profile.id}`;
+          if (inp) inp.value = "";
+          renderEqControls();
+          showToast(`Saved profile "${name}"`);
+        } catch (err) {
+          showToast(`Save failed: ${err.message}`);
+        }
+      });
+    }
 
     if ($("eq-fc-sub")) {
       $("eq-fc-sub").addEventListener("input", (e) => {
@@ -1401,7 +1593,7 @@
         $("eq-fc-sub-val").textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} dB`;
         if (state) state.settings.fc_sub_db = v;
         renderEqGraph();
-        debounce("fc-sub", () => saveSettings({ fc_sub_db: v }), 140);
+        queueLiveSettings({ fc_sub_db: v }, 50);
       });
     }
     if ($("eq-fc-center")) {
@@ -1410,7 +1602,7 @@
         $("eq-fc-center-val").textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} dB`;
         if (state) state.settings.fc_center_db = v;
         renderEqGraph();
-        debounce("fc-center", () => saveSettings({ fc_center_db: v }), 140);
+        queueLiveSettings({ fc_center_db: v }, 50);
       });
     }
     if ($("eq-fc-xover")) {
@@ -1431,7 +1623,7 @@
           }
         }
         renderEqGraph();
-        debounce("fc-xover", () => saveSettings({ fc_crossover_hz: hz }), 140);
+        queueLiveSettings({ fc_crossover_hz: hz }, 50);
       });
     }
 
@@ -1454,10 +1646,10 @@
       btn.addEventListener("click", () => saveSettings({ upmix_mode: btn.dataset.upmix }, `Upmix: ${btn.textContent}`));
     });
     $("upmix-rear-delay").addEventListener("input", (e) => {
-      $("upmix-rear-delay-val").textContent = `${e.target.value} ms`;
-    });
-    $("upmix-rear-delay").addEventListener("change", (e) => {
-      saveSettings({ upmix_rear_delay_ms: Number(e.target.value) }, `Rear delay: ${e.target.value} ms`);
+      const ms = Number(e.target.value);
+      $("upmix-rear-delay-val").textContent = `${ms} ms`;
+      if (state?.settings) state.settings.upmix_rear_delay_ms = ms;
+      queueLiveSettings({ upmix_rear_delay_ms: ms }, 50);
     });
 
     $("apply-delays-btn").addEventListener("click", () => {
@@ -1527,10 +1719,23 @@
     });
     if ($("fc-crossover")) {
       $("fc-crossover").addEventListener("input", (e) => {
-        $("fc-crossover-val").textContent = `${e.target.value} Hz`;
-      });
-      $("fc-crossover").addEventListener("change", (e) => {
-        saveSettings({ fc_crossover_hz: Number(e.target.value) }, `Crossover: ${e.target.value} Hz`);
+        const hz = Number(e.target.value);
+        $("fc-crossover-val").textContent = `${hz} Hz`;
+        if ($("eq-fc-xover")) {
+          $("eq-fc-xover").value = hz;
+          $("eq-fc-xover-val").textContent = `${hz} Hz`;
+        }
+        if ($("eq-boom-badge")) $("eq-boom-badge").textContent = `LR4 · ${hz} Hz`;
+        if (state?.settings) {
+          state.settings.fc_crossover_hz = hz;
+          if (state.settings.eq?.active_mode === "boom" && eqDraft) {
+            eqDraft.hpf_hz = hz;
+            $("eq-hpf-hz").value = hz;
+            $("eq-hpf-hz-val").textContent = `${hz} Hz`;
+          }
+        }
+        renderEqGraph();
+        queueLiveSettings({ fc_crossover_hz: hz }, 50);
       });
     }
     if ($("fc-trim")) {
@@ -1538,8 +1743,9 @@
         const val = Number(e.target.value);
         $("fc-trim-val").textContent = `${val >= 0 ? "+" : ""}${val.toFixed(1)} dB`;
         if (state?.speakers?.FC) state.speakers.FC.trim_db = val;
+        if (state?.settings?.speakers?.FC) state.settings.speakers.FC.trim_db = val;
         renderRoomViz();
-        debounce("fc-trim", () => saveSettings({ speakers: { FC: { trim_db: val } } }), 160);
+        queueLiveSettings({ speakers: { FC: { trim_db: val } } }, 50);
       });
     }
 

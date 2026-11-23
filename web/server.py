@@ -292,6 +292,25 @@ class SurroundRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return
 
+        if path == "/api/eq/profiles":
+            try:
+                res = self.server.backend.save_custom_eq_profile(
+                    name=str(body.get("name", "")),
+                    profile_id=str(body.get("id", "")) or None,
+                )
+                self._send_json(res)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+
+        if path == "/api/eq/profiles/delete":
+            try:
+                res = self.server.backend.delete_custom_eq_profile(profile_id=str(body.get("id", "")))
+                self._send_json(res)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+
         if path == "/api/settings":
             try:
                 res = self.server.backend.update_settings(body)

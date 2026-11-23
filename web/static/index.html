@@ -309,8 +309,22 @@
           </div>
           <div class="two-col mt-12">
             <button type="button" id="eq-auto-preamp-btn" class="btn sm">Auto Preamp</button>
-            <button type="button" id="eq-apply-btn" class="btn sm primary">Save EQ</button>
+            <button type="button" id="eq-save-profile-open" class="btn sm primary">+ Save Profile</button>
           </div>
+        </article>
+
+        <!-- EQ Profiles (Built-in + User Custom Profiles) -->
+        <article class="card">
+          <div class="card-head">
+            <h2>EQ Profiles</h2>
+            <span class="meta-mono" id="eq-preset-name">KALLSUP Cinema</span>
+          </div>
+          <div id="eq-presets-grid" class="preset-grid"></div>
+          <p id="eq-preset-desc" class="note-box mt-12"></p>
+          <form id="eq-profile-form" class="inline-form mt-12">
+            <input id="eq-profile-name-input" type="text" maxlength="32" placeholder="Save current EQ as profile..." required />
+            <button type="submit" id="eq-profile-save-btn" class="btn primary">Save</button>
+          </form>
         </article>
 
         <!-- Boom 2 Dedicated Sub-Bass & Center Voice EQ -->
@@ -343,16 +357,6 @@
               <input id="eq-fc-xover" type="range" min="60" max="200" step="5" value="130" />
             </div>
           </div>
-        </article>
-
-        <!-- KALLSUP Profiles -->
-        <article class="card">
-          <div class="card-head">
-            <h2>KALLSUP Profiles</h2>
-            <span class="meta-mono" id="eq-preset-name">KALLSUP Cinema</span>
-          </div>
-          <div id="eq-presets-grid" class="preset-grid"></div>
-          <p id="eq-preset-desc" class="note-box mt-12"></p>
         </article>
 
         <!-- High-Pass Filter & Preamp -->

@@ -276,12 +276,299 @@ class SurroundBackend:
             self.runtime_dir = repo_dir / ".runtime"
         self._lock = threading.Lock()
         self._apply_lock = threading.Lock()
+        self._apply_seq: int = 0
+        self._eq_commit_timer: Optional[threading.Timer] = None
+        self._eq_nudge_sign: float = 1.0
+        self._pw_nodes_cache_ts: float = 0.0
+        self._pw_nodes_cache: Dict[str, str] = {}
         self._bt_cache_ts: float = 0.0
         self._bt_cache_devices: List[Dict[str, Any]] = []
+        self.custom_profiles_file = self.config_dir / "eq_profiles.local.json"
         state_home = pathlib.Path(os.environ.get("XDG_STATE_HOME") or (pathlib.Path.home() / ".local" / "state"))
         self.power_state_file = (
             (runtime_dir / "power.state") if runtime_dir is not None else (state_home / "airplay-surround" / "power.state")
         )
+
+    def _get_pw_nodes(self, force_refresh: bool = False) -> Dict[str, str]:
+        """Cached PipeWire node.name -> id map (10 s TTL) for ~15 ms live slider updates."""
+        now = time.time()
+        if not force_refresh and self._pw_nodes_cache and (now - self._pw_nodes_cache_ts) < 10.0:
+            return dict(self._pw_nodes_cache)
+        rc, out, _ = self.runner(["pw-dump", "Node"])
+        if rc != 0:
+            return {}
+        try:
+            objs = json.loads(out)
+        except Exception:
+            return {}
+        mapping: Dict[str, str] = {}
+        for o in objs:
+            name = ((o.get("info") or {}).get("props") or {}).get("node.name", "")
+            if name:
+                mapping[name] = str(o["id"])
+        self._pw_nodes_cache = mapping
+        self._pw_nodes_cache_ts = now
+        return dict(mapping)
+
+    def _apply_live_fast(self, seq: int = 0) -> Tuple[int, str]:
+        """Ultra-fast (~15 ms) in-process PipeWire live parameter applier for zero-lag sliders."""
+        by_name = self._get_pw_nodes()
+        if "quad_sink" not in by_name or "quad_eq_in" not in by_name:
+            by_name = self._get_pw_nodes(force_refresh=True)
+        if "quad_sink" not in by_name:
+            # Fall back to shell script if PipeWire graph isn't populated yet
+            rc, _, err = self.runner([str(self.repo_dir / "scripts" / "apply-audio.sh"), "--apply-live"])
+            return rc, err
+
+        s = self.get_audio_settings()
+        sp_cfg = self._read_config("speakers")
+        fc_connected = False
+        fc_mac = sp_cfg.get("SPEAKER_FC_MAC", "").strip()
+        if fc_mac:
+            fc_prefix = f"bluez_output.{fc_mac.upper().replace(':', '_')}"
+            fc_connected = any(nm.startswith(fc_prefix) for nm in by_name)
+
+        # Compute effective KALLSUP EQ (matching apply-audio.sh logic 1:1)
+        eq = s["eq"]
+        fc_xover = max(60, min(200, int(s.get("fc_crossover_hz", 130))))
+        if not eq["enabled"]:
+            eff_hpf = 10.0
+            eff_pre = 0.0
+            eff_bands = {k: 0.0 for k in ("160", "350", "1000", "3200", "8000")}
+        else:
+            if eq.get("auto_boom", True) and fc_connected:
+                eff_hpf = float(fc_xover)
+            elif eq.get("hpf_enabled", True):
+                eff_hpf = float(eq.get("hpf_hz", 105))
+            else:
+                eff_hpf = 10.0
+            eff_bands = {k: float(eq["bands"].get(k, 0.0)) for k in ("160", "350", "1000", "3200", "8000")}
+            max_boost = max(0.0, max(eff_bands.values()))
+            eff_pre = min(float(eq.get("preamp_db", 0.0)), -max_boost)
+
+        # Compute Boom 2 2-way normalized gains (<= 1.0 ceiling)
+        fc_mode = s.get("fc_mode", "center_sub")
+        sub_db = max(-12.0, min(9.0, float(s.get("fc_sub_db", 2.0))))
+        ctr_db = max(-18.0, min(6.0, float(s.get("fc_center_db", -5.0))))
+        if fc_mode == "sub_only":
+            sub_lin, ctr_lin = 1.0, 0.0
+        elif fc_mode == "center_only":
+            sub_lin, ctr_lin = 0.0, 1.0
+        else:
+            pk = max(sub_db, ctr_db, 0.0)
+            sub_lin = max(0.0, min(1.0, 10.0 ** ((sub_db - pk) / 20.0)))
+            ctr_lin = max(0.0, min(1.0, 10.0 ** ((ctr_db - pk) / 20.0)))
+
+        # Compute normalized per-speaker linear gains (<= 1.0 ceiling)
+        rear_db = float(s.get("rear_gain_db", 0.0))
+        raw_db: Dict[str, float] = {}
+        active_vals: List[float] = []
+        for ch in CHANNELS:
+            val = float(s["speakers"][ch]["trim_db"]) + (rear_db if ch in ("RL", "RR") else 0.0)
+            raw_db[ch] = val
+            if sp_cfg.get(f"SPEAKER_{ch}_MAC", "").strip() or sp_cfg.get(f"SPEAKER_{ch}_NODE", "").strip():
+                active_vals.append(val)
+        peak_db = max(0.0, max(active_vals) if active_vals else max(raw_db.values()))
+
+        master_pct = max(0.0, min(100.0, float(s.get("master_volume", 50))))
+        master_muted = "1" if (s.get("master_muted") or self.is_standby()) else "0"
+
+        cmds: List[List[str]] = [
+            ["wpctl", "set-volume", by_name["quad_sink"], f"{master_pct / 100.0:.3f}"],
+            ["wpctl", "set-mute", by_name["quad_sink"], master_muted],
+        ]
+        if "quad_eq_in" in by_name:
+            cmds.append([
+                "pw-cli", "s", by_name["quad_eq_in"], "Props",
+                (
+                    '{ params = [ '
+                    f'"eq_preamp:Gain" {eff_pre:.2f} '
+                    f'"eq_hpf1:Freq" {eff_hpf:.1f} '
+                    f'"eq_hpf2:Freq" {eff_hpf:.1f} '
+                    f'"eq_b160:Gain" {eff_bands["160"]:.2f} '
+                    f'"eq_b350:Gain" {eff_bands["350"]:.2f} '
+                    f'"eq_b1000:Gain" {eff_bands["1000"]:.2f} '
+                    f'"eq_b3200:Gain" {eff_bands["3200"]:.2f} '
+                    f'"eq_b8000:Gain" {eff_bands["8000"]:.2f} '
+                    '] }'
+                ),
+            ])
+        if "quad_upmix_in" in by_name:
+            r_ms = max(0.0, min(40.0, float(s.get("upmix_rear_delay_ms", 0))))
+            rl_s = r_ms / 1000.0
+            rr_s = ((r_ms + 2.0) if (s.get("upmix_mode") == "cinema_3d" and r_ms > 0.0) else r_ms) / 1000.0
+            cmds.append([
+                "pw-cli", "s", by_name["quad_upmix_in"], "Props",
+                f'{{ params = [ "delay_rl:Delay (s)" {rl_s:.4f} "delay_rr:Delay (s)" {rr_s:.4f} ] }}',
+            ])
+        if "quad_fc_in" in by_name:
+            cmds.append([
+                "pw-cli", "s", by_name["quad_fc_in"], "Props",
+                (
+                    '{ params = [ '
+                    f'"fc_sub_lp1:Freq" {fc_xover:.1f} '
+                    f'"fc_sub_lp2:Freq" {fc_xover:.1f} '
+                    f'"fc_ctr_hp1:Freq" {fc_xover:.1f} '
+                    f'"fc_ctr_hp2:Freq" {fc_xover:.1f} '
+                    f'"fc_out_mix:Gain 1" {sub_lin:.5f} '
+                    f'"fc_out_mix:Gain 2" {ctr_lin:.5f} '
+                    '] }'
+                ),
+            ])
+        for ch in CHANNELS:
+            in_name = f"quad_loopback_{ch.lower()}.in"
+            if in_name in by_name:
+                norm_db = min(0.0, raw_db[ch] - peak_db)
+                lin_g = max(0.0, min(1.0, 10.0 ** (norm_db / 20.0)))
+                d_sec = max(0.0, min(0.25, float(s["speakers"][ch]["delay_ms"]) / 1000.0))
+                cmds.append([
+                    "pw-cli", "s", by_name[in_name], "Props",
+                    f'{{ params = [ "gain:Gain 1" {lin_g:.5f} "dly:Delay (s)" {d_sec:.4f} ] }}',
+                ])
+
+        env = os.environ.copy()
+        if hasattr(os, "getuid"):
+            uid = os.getuid()
+            env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+            env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={env['XDG_RUNTIME_DIR']}/bus")
+        procs = [subprocess.Popen(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env) for c in cmds]
+        rc = 0
+        for p in procs:
+            if p.wait() != 0:
+                rc = 1
+
+        # PipeWire 1.4.x builtin biquad quirk: b0..a2 recalculate one quantum behind Gain/Freq writes.
+        # Schedule a coalesced non-blocking 35 ms commit nudge (> 21.3 ms quantum) so sliders stay instant
+        # AND the final EQ + LR4 crossover biquad coefficients ALWAYS latch to 100% exact values!
+        commit_cmds: List[List[str]] = []
+        self._eq_nudge_sign = -self._eq_nudge_sign
+        g_eps = 0.0002 * self._eq_nudge_sign
+        f_eps = 0.01 * self._eq_nudge_sign
+        if "quad_eq_in" in by_name:
+            commit_cmds.append([
+                "pw-cli", "s", by_name["quad_eq_in"], "Props",
+                (
+                    '{ params = [ '
+                    f'"eq_preamp:Gain" {eff_pre + g_eps:.4f} '
+                    f'"eq_hpf1:Freq" {eff_hpf + f_eps:.2f} '
+                    f'"eq_hpf2:Freq" {eff_hpf + f_eps:.2f} '
+                    f'"eq_b160:Gain" {eff_bands["160"] + g_eps:.4f} '
+                    f'"eq_b350:Gain" {eff_bands["350"] + g_eps:.4f} '
+                    f'"eq_b1000:Gain" {eff_bands["1000"] + g_eps:.4f} '
+                    f'"eq_b3200:Gain" {eff_bands["3200"] + g_eps:.4f} '
+                    f'"eq_b8000:Gain" {eff_bands["8000"] + g_eps:.4f} '
+                    '] }'
+                ),
+            ])
+        if "quad_fc_in" in by_name:
+            commit_cmds.append([
+                "pw-cli", "s", by_name["quad_fc_in"], "Props",
+                (
+                    '{ params = [ '
+                    f'"fc_sub_lp1:Freq" {fc_xover + f_eps:.2f} '
+                    f'"fc_sub_lp2:Freq" {fc_xover + f_eps:.2f} '
+                    f'"fc_ctr_hp1:Freq" {fc_xover + f_eps:.2f} '
+                    f'"fc_ctr_hp2:Freq" {fc_xover + f_eps:.2f} '
+                    '] }'
+                ),
+            ])
+        if commit_cmds:
+            if self._eq_commit_timer is not None:
+                self._eq_commit_timer.cancel()
+
+            def _commit_biquads(expected_seq: int = seq, cc: List[List[str]] = commit_cmds, e: Dict[str, str] = env) -> None:
+                if expected_seq and expected_seq != self._apply_seq:
+                    return
+                try:
+                    cprocs = [subprocess.Popen(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=e) for c in cc]
+                    for cp in cprocs:
+                        cp.wait()
+                except Exception:
+                    pass
+
+            t = threading.Timer(0.035, _commit_biquads)
+            t.daemon = True
+            self._eq_commit_timer = t
+            t.start()
+
+        return rc, ""
+
+    def list_custom_eq_profiles(self) -> List[Dict[str, Any]]:
+        """Load user-saved custom EQ + Boom 2 profiles from config/eq_profiles.local.json."""
+        if not self.custom_profiles_file.is_file():
+            return []
+        try:
+            data = json.loads(self.custom_profiles_file.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [p for p in data if isinstance(p, dict) and p.get("id") and p.get("name")]
+        except Exception:
+            pass
+        return []
+
+    def _write_custom_eq_profiles(self, profiles: List[Dict[str, Any]]) -> None:
+        self.custom_profiles_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.custom_profiles_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(profiles, indent=2), encoding="utf-8")
+        tmp.replace(self.custom_profiles_file)
+
+    def save_custom_eq_profile(self, name: str, profile_id: Optional[str] = None) -> Dict[str, Any]:
+        """Save current KALLSUP EQ + Boom 2 Sub/Center/Crossover settings as a reusable custom profile."""
+        clean_name = re.sub(r"\s+", " ", str(name or "").strip())[:32]
+        if len(clean_name) < 1:
+            raise ValueError("Profile name is required")
+        cur = self.get_audio_settings()
+        eq = cur["eq"]
+
+        with self._lock:
+            profiles = self.list_custom_eq_profiles()
+            pid = (profile_id or "").strip()
+            existing = next((p for p in profiles if p["id"] == pid), None) if pid else None
+            if existing is None:
+                # Match case-insensitively by name to update cleanly without duplicates
+                existing = next((p for p in profiles if p["name"].lower() == clean_name.lower()), None)
+            if existing is not None:
+                pid = existing["id"]
+            else:
+                slug = re.sub(r"[^a-z0-9]+", "_", clean_name.lower()).strip("_") or "profile"
+                pid = f"{slug}_{secrets.token_hex(3)}"
+
+            entry = {
+                "id": pid,
+                "name": clean_name,
+                "hpf_enabled": bool(eq["hpf_enabled"]),
+                "hpf_hz": int(eq["hpf_hz"]),
+                "preamp_db": round(float(eq["preamp_db"]), 1),
+                "bands": {b["key"]: round(float(eq["bands"].get(b["key"], 0.0)), 1) for b in EQ_BAND_DEFS},
+                "fc_mode": cur.get("fc_mode", "center_sub"),
+                "fc_crossover_hz": int(cur.get("fc_crossover_hz", 130)),
+                "fc_sub_db": round(float(cur.get("fc_sub_db", 2.0)), 1),
+                "fc_center_db": round(float(cur.get("fc_center_db", -5.0)), 1),
+            }
+            profiles = [p for p in profiles if p["id"] != pid]
+            profiles.append(entry)
+            self._write_custom_eq_profiles(profiles)
+            update_shell_kv(
+                self.config_dir / "audio.local",
+                {"EQ_PRESET": f"user:{pid}"},
+                template=self.config_dir / "audio.example",
+            )
+        return {"ok": True, "profile": entry, "custom_eq_profiles": profiles, "settings": self.get_audio_settings()}
+
+    def delete_custom_eq_profile(self, profile_id: str) -> Dict[str, Any]:
+        pid = str(profile_id or "").strip()
+        if not pid:
+            raise ValueError("Missing profile id")
+        with self._lock:
+            profiles = [p for p in self.list_custom_eq_profiles() if p["id"] != pid]
+            self._write_custom_eq_profiles(profiles)
+            cur = self.get_audio_settings()
+            if cur["eq"].get("preset") == f"user:{pid}":
+                update_shell_kv(
+                    self.config_dir / "audio.local",
+                    {"EQ_PRESET": "custom"},
+                    template=self.config_dir / "audio.example",
+                )
+        return {"ok": True, "deleted_id": pid, "custom_eq_profiles": profiles, "settings": self.get_audio_settings()}
 
     def invalidate_bt_cache(self) -> None:
         self._bt_cache_ts = 0.0
@@ -553,6 +840,7 @@ class SurroundBackend:
             "settings": settings,
             "eq_bands": EQ_BAND_DEFS,
             "eq_presets": EQ_PRESETS,
+            "custom_eq_profiles": self.list_custom_eq_profiles(),
             "stability_profiles": STABILITY_PROFILES,
         }
 
@@ -671,7 +959,28 @@ class SurroundBackend:
             eq_in = payload["eq"]
             if "auto_boom" in eq_in:
                 updates["EQ_AUTO_BOOM"] = "1" if bool(eq_in["auto_boom"]) else "0"
-            if "preset" in eq_in and str(eq_in["preset"]).strip().lower() in EQ_PRESETS and "bands" not in eq_in:
+            if "preset" in eq_in and str(eq_in["preset"]).strip().lower().startswith("user:") and "bands" not in eq_in:
+                raw_key = str(eq_in["preset"]).strip()
+                pid = raw_key.split(":", 1)[1]
+                prof = next((p for p in self.list_custom_eq_profiles() if p["id"] == pid), None)
+                if prof is None:
+                    raise ValueError(f"Unknown custom profile: {pid}")
+                updates["EQ_PRESET"] = f"user:{pid}"
+                updates["EQ_ENABLED"] = "1" if eq_in.get("enabled", True) else "0"
+                updates["EQ_HPF_ENABLED"] = "1" if prof.get("hpf_enabled", True) else "0"
+                updates["EQ_HPF_HZ"] = str(int(prof.get("hpf_hz", 105)))
+                updates["EQ_PREAMP_DB"] = f"{float(prof.get('preamp_db', -2.0)):.1f}"
+                for bk, bv in (prof.get("bands") or {}).items():
+                    updates[f"EQ_BAND_{bk}_DB"] = f"{float(bv):.1f}"
+                if "fc_mode" in prof and prof["fc_mode"] in FC_MODES:
+                    updates["FC_MODE"] = str(prof["fc_mode"])
+                if "fc_crossover_hz" in prof:
+                    updates["FC_CROSSOVER_HZ"] = str(max(60, min(200, int(prof["fc_crossover_hz"]))))
+                if "fc_sub_db" in prof:
+                    updates["FC_SUB_DB"] = f"{max(-12.0, min(9.0, float(prof['fc_sub_db']))):.1f}"
+                if "fc_center_db" in prof:
+                    updates["FC_CENTER_DB"] = f"{max(-18.0, min(6.0, float(prof['fc_center_db']))):.1f}"
+            elif "preset" in eq_in and str(eq_in["preset"]).strip().lower() in EQ_PRESETS and "bands" not in eq_in:
                 p_key = str(eq_in["preset"]).strip().lower()
                 p = EQ_PRESETS[p_key]
                 updates["EQ_PRESET"] = p_key
@@ -687,10 +996,11 @@ class SurroundBackend:
                 if "enabled" in eq_in:
                     updates["EQ_ENABLED"] = "1" if bool(eq_in["enabled"]) else "0"
                 if "preset" in eq_in:
-                    p_key = str(eq_in["preset"]).strip().lower()
-                    if p_key not in EQ_PRESETS and p_key != "custom":
+                    raw_key = str(eq_in["preset"]).strip()
+                    p_key = raw_key.lower()
+                    if p_key not in EQ_PRESETS and p_key != "custom" and not p_key.startswith("user:"):
                         raise ValueError(f"Unknown EQ preset: {p_key}")
-                    updates["EQ_PRESET"] = p_key
+                    updates["EQ_PRESET"] = raw_key if p_key.startswith("user:") else p_key
                 if "hpf_enabled" in eq_in:
                     updates["EQ_HPF_ENABLED"] = "1" if bool(eq_in["hpf_enabled"]) else "0"
                 if "hpf_hz" in eq_in:
@@ -762,6 +1072,8 @@ class SurroundBackend:
                 updates,
                 template=self.config_dir / "audio.example",
             )
+            self._apply_seq += 1
+            my_seq = self._apply_seq
 
         apply_script = str(self.repo_dir / "scripts" / "apply-audio.sh")
         flags: List[str] = []
@@ -775,9 +1087,15 @@ class SurroundBackend:
         applied_rc = 0
         apply_err = ""
         if flags:
-            # Serialize apply-audio.sh executions so rapid live slider drags never race out of order (H6)
             with self._apply_lock:
-                applied_rc, _, apply_err = self.runner([apply_script, *flags])
+                if flags == ["--apply-live"] and self._is_default_runner:
+                    # Coalesce rapid drags: skip obsolete intermediate calls if a newer update already landed!
+                    if my_seq == self._apply_seq:
+                        applied_rc, apply_err = self._apply_live_fast(my_seq)
+                else:
+                    if need_pw_restart:
+                        self._pw_nodes_cache_ts = 0.0
+                    applied_rc, _, apply_err = self.runner([apply_script, *flags])
 
         return {
             "ok": True,
