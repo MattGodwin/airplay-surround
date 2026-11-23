@@ -161,6 +161,9 @@ context.objects = [
       node.description        = "Surround"
       media.class             = Audio/Sink
       object.linger           = true
+      # Master monotonic clock driver for all 5 speakers so no single BT speaker can drag or glitch the graph clock
+      node.driver             = true
+      priority.driver         = 2000
       audio.channels          = 4
       audio.position          = [ FL FR RL RR ]
       monitor.channel-volumes = true
@@ -413,6 +416,17 @@ EOF
           ;;
       esac
 
+      # Apply sample-exact (±0.02 ms) FC delay inside filter-chain so quad_loopback_fc stays at the exact same quantum as FL/FR/RL/RR
+      if [[ "${DELAY_FC_MS:-0}" != "0" && "${DELAY_FC_MS:-0}" != "0.0" ]]; then
+        local fc_delay_sec
+        fc_delay_sec="$(ms_to_sec "${DELAY_FC_MS}")"
+        fc_nodes="${fc_nodes}
+          { type = builtin name = fc_delay  label = delay config = { \"max-delay\" = 0.25 } control = { \"Delay (s)\" = ${fc_delay_sec} } }"
+        fc_links="${fc_links}
+          { output = \"fc_stage2:Out\" input = \"fc_delay:In\" }"
+        fc_out="fc_delay:Out"
+      fi
+
       cat <<EOF
   {
     name = libpipewire-module-filter-chain
@@ -469,24 +483,61 @@ EOF
 
       local pw_node
       pw_node="$(mac_to_pw_node "$mac" "$explicit_node")"
-      local delay_line=""
-      if [[ "$delay_ms" != "0" && "$delay_ms" != "0.0" ]]; then
-        delay_line="target.delay.sec = $(ms_to_sec "$delay_ms")"
-      fi
 
       local cap_target="${KALLS_LOOPBACK_SOURCE}"
       local cap_pos="${ch}"
       if [[ "$ch" == "FC" ]]; then
         cap_target="quad_fc_bus"
         cap_pos="MONO"
+        # FC delay is applied sample-accurately inside Surround Center/Sub DSP (fc_delay)
+        delay_ms="0"
       fi
 
-      cat <<EOF
+      if [[ "$delay_ms" != "0" && "$delay_ms" != "0.0" ]]; then
+        # Use sample-exact builtin delay filter-chain (avoids libpipewire-module-loopback target.delay.sec quantum mismatch)
+        local d_sec
+        d_sec="$(ms_to_sec "$delay_ms")"
+        cat <<EOF
+  {
+    name = libpipewire-module-filter-chain
+    args = {
+      node.description = "Surround ${ch} Loopback"
+      media.name       = "Surround ${ch} Loopback"
+      filter.graph = {
+        nodes = [
+          { type = builtin name = dly label = delay config = { "max-delay" = 0.25 } control = { "Delay (s)" = ${d_sec} } }
+        ]
+        inputs  = [ "dly:In" ]
+        outputs = [ "dly:Out" ]
+      }
+      capture.props = {
+        node.name           = "quad_loopback_${ch_lc}.in"
+        node.group          = "quad_core"
+        target.object       = "${cap_target}"
+        stream.capture.sink = true
+        stream.dont-remix   = true
+        audio.channels      = 1
+        audio.position      = [ ${cap_pos} ]
+      }
+      playback.props = {
+        node.name          = "quad_loopback_${ch_lc}.out"
+        node.group         = "quad_bt_${ch_lc}"
+        target.object      = "${pw_node}"
+        node.dont-fallback = true
+        node.linger        = true
+        node.passive       = true
+        audio.channels     = 1
+        audio.position     = [ MONO ]
+      }
+    }
+  }
+EOF
+      else
+        cat <<EOF
   {
     name = libpipewire-module-loopback
     args = {
       node.description = "Surround ${ch} Loopback"
-      ${delay_line}
       capture.props = {
         node.name           = "quad_loopback_${ch_lc}.in"
         node.group          = "quad_core"
@@ -507,6 +558,7 @@ EOF
     }
   }
 EOF
+      fi
     done
 
     printf ']\n'

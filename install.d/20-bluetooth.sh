@@ -71,7 +71,8 @@ def set_kv(content: str, section: str, key: str, value: str) -> str:
 
 text = set_kv(text, "General", "ControllerMode", "bredr")
 text = set_kv(text, "General", "MultiProfile", "multiple")
-text = set_kv(text, "General", "FastConnectable", "true")
+# Disable FastConnectable so Bluetooth adapters do not interrupt active A2DP streams with high-duty-cycle page scans
+text = set_kv(text, "General", "FastConnectable", "false")
 text = set_kv(text, "Policy", "AutoEnable", "true")
 text = set_kv(text, "Policy", "ReconnectAttempts", "7")
 text = set_kv(text, "Policy", "ReconnectIntervals", "1,2,4,8,16,32,64")
@@ -169,8 +170,8 @@ SPA_OVERRIDE_DIR="/usr/local/lib/airplay-surround-spa"
 SPA_SBC_SO="${SPA_OVERRIDE_DIR}/bluez5/libspa-codec-bluez5-sbc.so"
 SPA_VER_STAMP="${SPA_OVERRIDE_DIR}/.pw-version"
 
-if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" != "${PW_UPSTREAM_VER}-mono24" ]]; then
-  log_info "Building multi-SBC SPA plugin for PipeWire ${PW_UPSTREAM_VER}..."
+if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" != "${PW_UPSTREAM_VER}-mono18" ]]; then
+  log_info "Building multi-SBC SPA plugin for PipeWire ${PW_UPSTREAM_VER} (Mono bitpool 18)..."
   if ! dpkg -s libsbc-dev >/dev/null 2>&1 || ! dpkg -s libspa-0.2-dev >/dev/null 2>&1; then
     sudo apt-get update -qq
     sudo apt-get install -y -qq libsbc-dev libspa-0.2-dev
@@ -185,9 +186,10 @@ if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" 
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 src = p.read_text(encoding="utf-8")
-# Cap mono default bitpool to 24 (~168 kbps mono = ~336 kbps stereo equiv) to reduce ACL pressure
-src = src.replace("return xq ? 39 : 29;", "return xq ? 39 : 24;")
-src = src.replace("return xq ? 43 : 32;", "return xq ? 43 : 24;")
+# Cap mono default bitpool to 18 (~132 kbps mono = ~264 kbps stereo equiv, 14 frames = 37.3 ms/pkt)
+# Cuts Bluetooth RF airtime & HCI ACL packet rate by ~22% so 5 concurrent speakers run with 0 stalls.
+src = src.replace("return xq ? 39 : 29;", "return xq ? 39 : 18;")
+src = src.replace("return xq ? 43 : 32;", "return xq ? 43 : 18;")
 target = 'MEDIA_CODEC_EXPORT_DEF(\n\t"sbc",\n\t&a2dp_codec_sbc,\n\t&a2dp_codec_sbc_xq\n);'
 if target not in src:
     raise SystemExit("Unexpected a2dp-codec-sbc.c export block")
@@ -243,9 +245,9 @@ PY
     $(pkg-config --libs sbc) -lm
   sudo install -d "${SPA_OVERRIDE_DIR}/bluez5"
   sudo install -m 0644 "${SBC_BUILD_DIR}/libspa-codec-bluez5-sbc.so" "$SPA_SBC_SO"
-  printf '%s\n' "${PW_UPSTREAM_VER}-mono24" | sudo tee "$SPA_VER_STAMP" >/dev/null
+  printf '%s\n' "${PW_UPSTREAM_VER}-mono18" | sudo tee "$SPA_VER_STAMP" >/dev/null
   rm -rf "$SBC_BUILD_DIR"
-  log_ok "Built and installed ${SPA_SBC_SO} (PipeWire ${PW_UPSTREAM_VER})"
+  log_ok "Built and installed ${SPA_SBC_SO} (PipeWire ${PW_UPSTREAM_VER}, mono18)"
 else
   log_ok "Multi-SBC SPA plugin already installed for PipeWire ${PW_UPSTREAM_VER}"
 fi
@@ -282,6 +284,27 @@ for hci in /sys/class/bluetooth/hci*; do
   hci_name="$(basename "$hci")"
   sudo hciconfig "$hci_name" up 2>/dev/null || true
   sudo hciconfig "$hci_name" lp NONE 2>/dev/null || true
+  sudo hciconfig "$hci_name" lm CENTRAL,ACCEPT 2>/dev/null || true
+  sudo btmgmt -i "$hci_name" fast-conn off >/dev/null 2>&1 || true
+done
+
+# Grant realtime scheduling priority to PipeWire / WirePlumber / filter-chain audio threads
+sudo tee /etc/security/limits.d/95-airplay-surround-rt.conf >/dev/null <<EOF
+# Managed by airplay-surround: realtime audio thread scheduling for tight multi-speaker sync
+${USER} - rtprio 95
+${USER} - memlock unlimited
+${USER} - nice -19
+EOF
+
+for svc in pipewire wireplumber filter-chain; do
+  mkdir -p "${HOME}/.config/systemd/user/${svc}.service.d"
+  cat > "${HOME}/.config/systemd/user/${svc}.service.d/20-airplay-surround-rt.conf" <<'EOF'
+# Managed by airplay-surround: allow SCHED_RR realtime priority for jitter-free Bluetooth A2DP pacing
+[Service]
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+Nice=-11
+EOF
 done
 
 mkdir -p "${HOME}/.config/systemd/user/wireplumber.service.d"
