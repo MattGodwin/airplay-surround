@@ -30,12 +30,8 @@ for gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
   printf 'performance\n' | sudo -n tee "$gov" >/dev/null 2>&1 || true
 done
 
-# Allow full 79-channel hardware Adaptive Frequency Hopping (AFH) on every adapter so Bluetooth
-# freely dodges busy 2.4 GHz Wi-Fi channels (static half-band splits can trap an adapter at 20 ch).
-for hci_name in hci0 hci1; do
-  [[ -e "/sys/class/bluetooth/${hci_name}" ]] || continue
-  sudo -n hcitool -i "$hci_name" cmd 0x03 0x003f 0xff 0xff 0xff 0xff 0xff 0xff 0xff 0xff 0xff 0x7f >/dev/null 2>&1 || true
-done
+# Leave hardware Adaptive Frequency Hopping (AFH) untouched — resetting 0x03 0x003f mid-stream wipes
+# the controller's learned Wi-Fi interference map and causes ~15 s of rear dropouts while it re-learns.
 
 # Per-connection ACL hardening on every active speaker handle:
 #   1) 2-DH3 packet lock (0xfe1c, matches 48 kHz mono SBC MTU 1:1 without 5-slot interference vulnerability)
