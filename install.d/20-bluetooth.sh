@@ -338,6 +338,7 @@ chmod +x "${REPO_DIR}/scripts/bt-reconnect.sh" "${REPO_DIR}/scripts/pair-speaker
 systemctl --user daemon-reload
 systemctl --user restart pipewire wireplumber
 systemctl --user try-restart filter-chain.service >/dev/null 2>&1 || true
+systemctl --user try-restart airplay-surround-shairport.service >/dev/null 2>&1 || true
 systemctl --user enable --now airplay-surround-bt-reconnect.timer
 
 log_ok "Stage 1 Bluetooth & WirePlumber configuration applied."

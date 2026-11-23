@@ -931,6 +931,7 @@ if [[ $DO_RESTART_PW -eq 1 ]]; then
     systemctl --user restart pipewire pipewire-pulse wireplumber
     systemctl --user enable --now filter-chain.service >/dev/null 2>&1 || true
     systemctl --user restart filter-chain.service
+    systemctl --user try-restart airplay-surround-shairport.service >/dev/null 2>&1 || true
   fi
   for _ in $(seq 1 16); do
     if find_pw_node_id "$TARGET_SINK" >/dev/null 2>&1; then
