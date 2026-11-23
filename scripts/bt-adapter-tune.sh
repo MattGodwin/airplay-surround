@@ -13,8 +13,8 @@ for hci in /sys/class/bluetooth/hci*; do
   sudo -n hciconfig "$hci_name" up >/dev/null 2>&1 || true
   sudo -n hciconfig "$hci_name" lp NONE >/dev/null 2>&1 || true
   sudo -n hciconfig "$hci_name" lm CENTRAL,ACCEPT >/dev/null 2>&1 || true
-  # Short 1.28 s page timeout (2048 slots * 0.625 ms; hciconfig expects decimal!) so offline speakers never stall streams
-  sudo -n hciconfig "$hci_name" pageto 2048 >/dev/null 2>&1 || true
+  # 3.2 s page timeout (5120 slots * 0.625 ms; catches KALLSUP's 1.28-2.56 s page-scan window without 5.12 s stalls)
+  sudo -n hciconfig "$hci_name" pageto 5120 >/dev/null 2>&1 || true
   sudo -n btmgmt -i "$hci_name" fast-conn off >/dev/null 2>&1 || true
   # Disable USB autosuspend on any USB Bluetooth adapter (e.g. ASUS BT400 / BCM20702A1 on hci1)
   usb_dev="$(readlink -f "${hci}/device/.." 2>/dev/null || true)"
@@ -30,12 +30,12 @@ for gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
   printf 'performance\n' | sudo -n tee "$gov" >/dev/null 2>&1 || true
 done
 
-# Partition 2.4 GHz Bluetooth channels across co-located dual adapters with a 4 MHz guard band
-# (hci0: ch 0-37, hci1: ch 41-78) so the two radios never blind each other during multi-speaker streaming.
-if [[ -e /sys/class/bluetooth/hci0 && -e /sys/class/bluetooth/hci1 ]]; then
-  sudo -n hcitool -i hci0 cmd 0x03 0x003f 0xff 0xff 0xff 0xff 0x3f 0x00 0x00 0x00 0x00 0x00 >/dev/null 2>&1 || true
-  sudo -n hcitool -i hci1 cmd 0x03 0x003f 0x00 0x00 0x00 0x00 0x00 0xfe 0xff 0xff 0xff 0x7f >/dev/null 2>&1 || true
-fi
+# Allow full 79-channel hardware Adaptive Frequency Hopping (AFH) on every adapter so Bluetooth
+# freely dodges busy 2.4 GHz Wi-Fi channels (static half-band splits can trap an adapter at 20 ch).
+for hci_name in hci0 hci1; do
+  [[ -e "/sys/class/bluetooth/${hci_name}" ]] || continue
+  sudo -n hcitool -i "$hci_name" cmd 0x03 0x003f 0xff 0xff 0xff 0xff 0xff 0xff 0xff 0xff 0xff 0x7f >/dev/null 2>&1 || true
+done
 
 # Per-connection ACL hardening on every active speaker handle:
 #   1) 2-DH3 packet lock (0xfe1c, matches 48 kHz mono SBC MTU 1:1 without 5-slot interference vulnerability)

@@ -178,6 +178,29 @@ if [[ "${EQ_AUTO_BOOM:-1}" == "1" && -n "${SPEAKER_FC_MAC:-}" ]]; then
   fi
 fi
 
+# Guard against speaker-initiated "> ACL" dual-role scatternet on any adapter with >=2 speakers
+# (Broadcom BCM20702A1 USB BT400 drops ~20-30% of A2DP packets if one speaker connects incoming "> ACL"
+# and another connects outgoing "< ACL" — reconnecting from the Pi side forces a single CENTRAL piconet!)
+for hci_name in hci0 hci1; do
+  [[ -e "/sys/class/bluetooth/${hci_name}" ]] || continue
+  con_out="$(hcitool -i "$hci_name" con 2>/dev/null || true)"
+  total_acl="$(printf '%s\n' "$con_out" | grep -c 'ACL ' || true)"
+  if (( total_acl >= 2 )); then
+    while read -r in_mac; do
+      [[ -n "$in_mac" ]] || continue
+      mac_u="${in_mac^^}"
+      obj="/org/bluez/${hci_name}/dev_${mac_u//:/_}"
+      log_warn "Detected incoming (> ACL) scatternet link ${mac_u} on ${hci_name}; reconnecting as Pi-initiated CENTRAL..."
+      timeout 5 busctl call org.bluez "$obj" org.bluez.Device1 Disconnect >/dev/null 2>&1 || true
+      sleep 1.5
+      if bt_device_connect "$mac_u" "$hci_name"; then
+        RECONNECTED=$((RECONNECTED + 1))
+        sleep 1
+      fi
+    done < <(printf '%s\n' "$con_out" | awk '$1==">" && $2=="ACL" {print $3}')
+  fi
+done
+
 # Self-heal adapter RF tuning if a reboot, USB hiccup, or new ACL connection left SNIFF/PERIPHERAL active
 NEED_TUNE=0
 if [[ $RECONNECTED -gt 0 ]]; then
