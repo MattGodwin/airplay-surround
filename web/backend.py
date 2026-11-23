@@ -6,8 +6,10 @@ Bluetooth pairing helpers, and live command execution can be tested cleanly with
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import importlib.util
 import ipaddress
 import json
 import os
@@ -626,10 +628,10 @@ class SurroundBackend:
                     raise ValueError(f"Invalid speaker channel: {ch}")
                 if "delay_ms" in spec:
                     dms = int(round(float(spec["delay_ms"])))
-                    if not (0 <= dms <= 150):
-                        raise ValueError(f"{ch_u} delay_ms must be between 0 and 150")
+                    if not (0 <= dms <= 250):
+                        raise ValueError(f"{ch_u} delay_ms must be between 0 and 250")
                     updates[f"DELAY_{ch_u}_MS"] = str(dms)
-                    need_pw_restart = True
+                    need_live_apply = True
                 if "trim_db" in spec:
                     tdb = round(float(spec["trim_db"]), 1)
                     if not (-12.0 <= tdb <= 6.0):
@@ -700,6 +702,25 @@ class SurroundBackend:
             demo_script = str(self.repo_dir / "scripts" / "surround-demo.py")
             rc, out, err = self.runner([sys.executable, demo_script, "--stop"])
             return {"ok": rc == 0, "action": action, "output": (out + err).strip(), "demo": {"running": False, "elapsed_s": 0, "duration_s": DEMO_DURATION_S, "segment": ""}}
+        if action.startswith("sync_clicks:"):
+            mode = action.split(":", 1)[1].strip().lower()
+            if mode not in ("all", "fl-fc", "fl-fr", "fl-rl", "rl-rr"):
+                raise ValueError(f"Unknown sync clicks mode: {mode}")
+            sync_script = str(self.repo_dir / "scripts" / "sync-tools.py")
+            if self._is_default_runner:
+                subprocess.Popen(
+                    [sys.executable, sync_script, "--clicks", mode],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                return {"ok": True, "action": action, "mode": mode}
+            rc, out, err = self.runner([sys.executable, sync_script, "--clicks", mode])
+            return {"ok": rc == 0, "action": action, "mode": mode, "output": (out + err).strip()}
+        if action == "sync_clicks_stop":
+            sync_script = str(self.repo_dir / "scripts" / "sync-tools.py")
+            rc, out, err = self.runner([sys.executable, sync_script, "--stop"])
+            return {"ok": rc == 0, "action": action, "output": (out + err).strip()}
         if action == "reboot":
             rc, out, err = self.runner(["sudo", "-n", "shutdown", "-r", "+0", "Reboot requested from AirPlay Surround Web UI"])
             return {"ok": rc == 0, "action": action, "output": (out + err).strip()}
@@ -966,3 +987,57 @@ class SurroundBackend:
         if rc != 0:
             return {"ok": False, "error": summarize_error(out, err, f"Beep failed (exit {rc})")}
         return {"ok": True, "channel": ch}
+
+    def _load_sync_tools(self) -> Any:
+        sync_path = self.repo_dir / "scripts" / "sync-tools.py"
+        spec = importlib.util.spec_from_file_location("airplay_sync_tools", str(sync_path))
+        if spec is None or spec.loader is None:
+            raise RuntimeError("sync-tools.py not available")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def play_sync_chirps(self) -> Dict[str, Any]:
+        """Play the sample-locked 5-speaker acoustic calibration chirp sequence (FL, FR, RL, RR, FC)."""
+        sync_script = str(self.repo_dir / "scripts" / "sync-tools.py")
+        if self._is_default_runner:
+            subprocess.Popen(
+                [sys.executable, sync_script, "--chirp"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return {"ok": True, "duration_s": 5.3}
+        rc, out, err = self.runner([sys.executable, sync_script, "--chirp"])
+        return {"ok": rc == 0, "duration_s": 5.3, "output": (out + err).strip()}
+
+    def analyze_sync_recording(self, pcm_b64: str, sample_rate: int, apply: bool = True) -> Dict[str, Any]:
+        """Analyze a phone-mic 16-bit mono PCM recording and auto-apply tight per-speaker delays."""
+        if not pcm_b64:
+            raise ValueError("Missing audio recording data")
+        sr = int(sample_rate)
+        if not (16000 <= sr <= 96000):
+            raise ValueError(f"Unsupported sample_rate: {sr}")
+        try:
+            pcm_bytes = base64.b64decode(pcm_b64)
+        except Exception as exc:
+            raise ValueError(f"Invalid base64 PCM payload: {exc}") from exc
+
+        speakers = self.get_speaker_status()
+        settings = self.get_audio_settings()
+        active_channels = [ch for ch in CHANNELS if speakers.get(ch, {}).get("connected")]
+        if len(active_channels) < 2:
+            active_channels = [ch for ch in CHANNELS if speakers.get(ch, {}).get("configured")] or list(CHANNELS)
+        current_delays = {ch: int(settings["speakers"][ch]["delay_ms"]) for ch in CHANNELS}
+
+        mod = self._load_sync_tools()
+        result = mod.analyze_phone_recording(pcm_bytes, sr, active_channels, current_delays)
+
+        if apply and result.get("new_delays_ms"):
+            payload = {"speakers": {ch: {"delay_ms": int(ms)} for ch, ms in result["new_delays_ms"].items()}}
+            upd = self.update_settings(payload)
+            result["applied"] = True
+            result["settings"] = upd.get("settings")
+        else:
+            result["applied"] = False
+        return result

@@ -22,9 +22,10 @@ sudo ufw default allow outgoing
 # SSH (always allowed first so we never lock ourselves out)
 sudo ufw allow 22/tcp comment 'SSH'
 
-# Settings Web UI — LAN private subnets only
+# Settings Web UI — LAN private subnets only (HTTP 8080 + companion HTTPS 8443 for phone-mic auto-sync)
 for cidr in 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12 fe80::/10 fc00::/7; do
   sudo ufw allow from "$cidr" to any port "$WEB_PORT" proto tcp comment 'AirPlay Surround Web UI (LAN)'
+  sudo ufw allow from "$cidr" to any port 8443 proto tcp comment 'AirPlay Surround HTTPS Mic Sync (LAN)'
 done
 
 # mDNS / Bonjour discovery + IGMP multicast snooping (required for routers to forward AirPlay 2 mDNS to iPhones)

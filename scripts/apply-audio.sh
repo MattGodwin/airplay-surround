@@ -502,16 +502,15 @@ EOF
           ;;
       esac
 
-      # Apply sample-exact (±0.02 ms) FC delay inside filter-chain so quad_loopback_fc stays at the exact same quantum as FL/FR/RL/RR
-      if [[ "${DELAY_FC_MS:-0}" != "0" && "${DELAY_FC_MS:-0}" != "0.0" ]]; then
-        local fc_delay_sec
-        fc_delay_sec="$(ms_to_sec "${DELAY_FC_MS}")"
-        fc_nodes="${fc_nodes}
+      # Always include sample-exact (±0.02 ms) fc_delay inside filter-chain so DELAY_FC_MS can be updated
+      # instantaneously LIVE via pw-cli without reloading filter-chain or interrupting playback!
+      local fc_delay_sec
+      fc_delay_sec="$(ms_to_sec "${DELAY_FC_MS:-0}")"
+      fc_nodes="${fc_nodes}
           { type = builtin name = fc_delay  label = delay config = { \"max-delay\" = 0.25 } control = { \"Delay (s)\" = ${fc_delay_sec} } }"
-        fc_links="${fc_links}
+      fc_links="${fc_links}
           { output = \"fc_stage2:Out\" input = \"fc_delay:In\" }"
-        fc_out="fc_delay:Out"
-      fi
+      fc_out="fc_delay:Out"
 
       cat <<EOF
   {
@@ -575,12 +574,35 @@ EOF
       if [[ "$ch" == "FC" ]]; then
         cap_target="quad_fc_bus"
         cap_pos="MONO"
-        # FC delay is applied sample-accurately inside Surround Center/Sub DSP (fc_delay)
-        delay_ms="0"
-      fi
-
-      if [[ "$delay_ms" != "0" && "$delay_ms" != "0.0" ]]; then
-        # Use sample-exact builtin delay filter-chain (avoids libpipewire-module-loopback target.delay.sec quantum mismatch)
+        # FC delay lives inside Surround Center/Sub DSP (fc_delay)
+        cat <<EOF
+  {
+    name = libpipewire-module-loopback
+    args = {
+      node.description = "Surround ${ch} Loopback"
+      capture.props = {
+        node.name           = "quad_loopback_${ch_lc}.in"
+        node.group          = "quad_core"
+        target.object       = "${cap_target}"
+        stream.capture.sink = true
+        stream.dont-remix   = true
+        audio.position      = [ ${cap_pos} ]
+      }
+      playback.props = {
+        node.name          = "quad_loopback_${ch_lc}.out"
+        node.group         = "quad_bt_${ch_lc}"
+        target.object      = "${pw_node}"
+        node.dont-fallback = true
+        node.linger        = true
+        node.passive       = true
+        audio.position     = [ MONO ]
+      }
+    }
+  }
+EOF
+      else
+        # Always include a sample-exact builtin delay node (0..250 ms) on FL/FR/RL/RR so delays update
+        # instantaneously LIVE via pw-cli with zero filter-chain reload and zero audio interruption!
         local d_sec
         d_sec="$(ms_to_sec "$delay_ms")"
         cat <<EOF
@@ -613,32 +635,6 @@ EOF
         node.linger        = true
         node.passive       = true
         audio.channels     = 1
-        audio.position     = [ MONO ]
-      }
-    }
-  }
-EOF
-      else
-        cat <<EOF
-  {
-    name = libpipewire-module-loopback
-    args = {
-      node.description = "Surround ${ch} Loopback"
-      capture.props = {
-        node.name           = "quad_loopback_${ch_lc}.in"
-        node.group          = "quad_core"
-        target.object       = "${cap_target}"
-        stream.capture.sink = true
-        stream.dont-remix   = true
-        audio.position      = [ ${cap_pos} ]
-      }
-      playback.props = {
-        node.name          = "quad_loopback_${ch_lc}.out"
-        node.group         = "quad_bt_${ch_lc}"
-        target.object      = "${pw_node}"
-        node.dont-fallback = true
-        node.linger        = true
-        node.passive       = true
         audio.position     = [ MONO ]
       }
     }
@@ -820,6 +816,25 @@ apply_live() {
       wpctl set-volume "$lb_id" "$lin_gain" || true
       wpctl set-mute "$lb_id" 0 || true
       log_info "Speaker ${ch}: total=${total_db} dB (linear=${lin_gain}) on node ${lb_id}"
+    fi
+
+    # Update sample-exact speaker delay LIVE via pw-cli Props (zero reload, zero audio interruption!)
+    local delay_var="DELAY_${ch}_MS"
+    local delay_ms="${!delay_var:-0}"
+    local delay_sec
+    delay_sec="$(ms_to_sec "$delay_ms")"
+    if command -v pw-cli >/dev/null 2>&1; then
+      if [[ "$ch" == "FC" ]]; then
+        local fc_in_id
+        if fc_in_id="$(find_pw_node_id "quad_fc_in" 2>/dev/null)"; then
+          pw-cli s "$fc_in_id" Props "{ params = [ \"fc_delay:Delay (s)\" ${delay_sec} ] }" >/dev/null 2>&1 || true
+        fi
+      else
+        local lb_in_id
+        if lb_in_id="$(find_pw_node_id "quad_loopback_${ch_lc}.in" 2>/dev/null)"; then
+          pw-cli s "$lb_in_id" Props "{ params = [ \"dly:Delay (s)\" ${delay_sec} ] }" >/dev/null 2>&1 || true
+        fi
+      fi
     fi
 
     # Keep Bluetooth speaker hardware volumes matched (avoids Boom 2 booting at 22% / -36 dB cubic!)

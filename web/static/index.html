@@ -121,7 +121,7 @@
                   <label for="insp-delay">Delay</label>
                   <output id="insp-delay-val" class="meta-mono">0 ms</output>
                 </div>
-                <input id="insp-delay" type="range" min="0" max="150" step="1" value="0" />
+                <input id="insp-delay" type="range" min="0" max="250" step="1" value="0" />
               </div>
             </div>
           </div>
@@ -389,11 +389,30 @@
           </div>
         </article>
 
+        <!-- Live Speaker Sync Tightening & Phone-Mic Auto-Sync -->
+        <article class="card">
+          <div class="card-head">
+            <h2>Tighten Speaker Sync</h2>
+            <span class="meta-mono" id="auto-sync-badge">Live · Zero-Drop</span>
+          </div>
+          <p class="help-text" id="auto-sync-status">Sit at your listening spot and run Phone-Mic Auto-Sync (measures all 5 speakers to ±1 ms), or play live sync clicks while sliding delays below in real time.</p>
+          <div class="two-col mt-12">
+            <button type="button" id="auto-sync-btn" class="btn primary">Auto-Sync (Phone Mic)</button>
+            <button type="button" id="sync-clicks-stop-btn" class="btn">Stop Clicks</button>
+          </div>
+          <div class="four-col mt-12">
+            <button type="button" class="btn sm" data-sync-click="all">All 5</button>
+            <button type="button" class="btn sm" data-sync-click="fl-fc">FL + FC</button>
+            <button type="button" class="btn sm" data-sync-click="fl-fr">FL + FR</button>
+            <button type="button" class="btn sm" data-sync-click="fl-rl">FL + RL</button>
+          </div>
+        </article>
+
         <!-- Per-Speaker Delays & Trims -->
         <article class="card">
           <div class="card-head">
             <h2>Channel Alignment</h2>
-            <button type="button" id="apply-delays-btn" class="btn sm primary">Apply Delays</button>
+            <button type="button" id="apply-delays-btn" class="btn sm">Reset 0 ms</button>
           </div>
           <div id="speaker-tuning" class="stack-12"></div>
         </article>

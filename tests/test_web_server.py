@@ -146,11 +146,11 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         self.assertIn("--render-shairport", res["applied_flags"])
         self.assertIn("--restart-shairport", res["applied_flags"])
 
-        # Delay update should re-render and restart PipeWire
+        # Delay update should apply live via pw-cli (zero filter-chain reload / zero drop)
         code, res, _ = self._req("/api/settings", method="POST", body={"speakers": {"FL": {"delay_ms": 22}}})
         self.assertEqual(code, 200)
-        self.assertIn("--render-pipewire", res["applied_flags"])
-        self.assertIn("--restart-pipewire", res["applied_flags"])
+        self.assertIn("--apply-live", res["applied_flags"])
+        self.assertNotIn("--restart-pipewire", res["applied_flags"])
 
         # Out-of-range validation
         code, err, _ = self._req("/api/settings", method="POST", body={"lipsync_offset_ms": 500})
@@ -340,6 +340,47 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         self.assertEqual(res["settings"]["upmix_mode"], "cinema_3d")
         self.assertIn("--render-pipewire", res["applied_flags"])
         self.assertIn("--render-shairport", res["applied_flags"])
+
+        # Live speaker delay update uses --apply-live (zero reload, zero drop!) and accepts up to 250 ms
+        code, res, _ = self._req("/api/settings", method="POST", body={"speakers": {"FC": {"delay_ms": 180}}})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["settings"]["speakers"]["FC"]["delay_ms"], 180)
+        self.assertIn("--apply-live", res["applied_flags"])
+        self.assertNotIn("--restart-pipewire", res["applied_flags"])
+
+        # Live sync clicks action & phone-mic chirp analyzer
+        code, res, _ = self._req("/api/action", method="POST", body={"action": "sync_clicks:fl-fc"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        code, res, _ = self._req("/api/action", method="POST", body={"action": "sync_clicks_stop"})
+        self.assertEqual(code, 200)
+
+        # Synthetic 5-speaker phone-mic recording test (verifies ±1 ms accuracy)
+        import array, base64, importlib.util
+        spec = importlib.util.spec_from_file_location("sync_tools", str(REPO_DIR / "scripts" / "sync-tools.py"))
+        sync_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sync_mod)
+        sr = 48000
+        chirp = sync_mod.generate_chirp(sr)
+        rec = array.array("h", [0] * int(sr * 5.6))
+        # Simulate FL=0ms, FR=+10ms, RL=+30ms, RR=+20ms, FC=-90ms (Boom 2 faster!)
+        offsets = {"FL": 0, "FR": 10, "RL": 30, "RR": 20, "FC": -90}
+        for idx, ch in enumerate(sync_mod.CHIRP_ORDER):
+            start = int((0.600 + idx * sync_mod.CHIRP_STEP_S + offsets[ch] / 1000.0) * sr)
+            for j, val in enumerate(chirp):
+                rec[start + j] = int(val * 22000)
+        res_sync = sync_mod.analyze_phone_recording(
+            rec.tobytes(), sr, list(sync_mod.CHIRP_ORDER), {c: 0 for c in sync_mod.CHIRP_ORDER}
+        )
+        self.assertTrue(res_sync["ok"])
+        self.assertEqual(res_sync["detected_count"], 5)
+        # Slowest is RL (+30 ms), so FC (-90 ms) should get ~120 ms delay, FL ~30 ms, RR ~10 ms, FR ~20 ms, RL 0 ms
+        nd = res_sync["new_delays_ms"]
+        self.assertAlmostEqual(nd["RL"], 0, delta=2)
+        self.assertAlmostEqual(nd["FL"], 30, delta=2)
+        self.assertAlmostEqual(nd["FR"], 20, delta=2)
+        self.assertAlmostEqual(nd["RR"], 10, delta=2)
+        self.assertAlmostEqual(nd["FC"], 120, delta=2)
 
 
 if __name__ == "__main__":

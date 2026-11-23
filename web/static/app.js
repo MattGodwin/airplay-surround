@@ -588,7 +588,7 @@
               <label for="delay-${ch}">Delay</label>
               <output id="delay-val-${ch}" class="meta-mono">${sp.delay_ms} ms</output>
             </div>
-            <input id="delay-${ch}" type="range" min="0" max="150" step="1" value="${sp.delay_ms}" />
+            <input id="delay-${ch}" type="range" min="0" max="250" step="1" value="${sp.delay_ms}" />
           </div>
         </div>
       `;
@@ -605,10 +605,126 @@
 
       const delayInput = $(`delay-${ch}`);
       delayInput.addEventListener("input", () => {
-        $(`delay-val-${ch}`).textContent = `${delayInput.value} ms`;
+        const ms = Number(delayInput.value);
+        $(`delay-val-${ch}`).textContent = `${ms} ms`;
+        if (state?.speakers?.[ch]) state.speakers[ch].delay_ms = ms;
+        renderRoomViz();
+        debounce(`delay-${ch}`, () => saveSettings({ speakers: { [ch]: { delay_ms: ms } } }), 90);
       });
     });
     tuningInitialized = true;
+  }
+
+  function syncTuningSlidersFromState(speakers) {
+    if (!tuningInitialized || !speakers) return;
+    CHANNELS.forEach((ch) => {
+      const sp = speakers[ch];
+      if (!sp) return;
+      const dEl = $(`delay-${ch}`);
+      if (dEl && document.activeElement !== dEl) {
+        dEl.value = sp.delay_ms;
+        $(`delay-val-${ch}`).textContent = `${sp.delay_ms} ms`;
+      }
+      const tEl = $(`trim-${ch}`);
+      if (tEl && document.activeElement !== tEl) {
+        tEl.value = sp.trim_db;
+        $(`trim-val-${ch}`).textContent = `${sp.trim_db >= 0 ? "+" : ""}${Number(sp.trim_db).toFixed(1)} dB`;
+      }
+    });
+  }
+
+  async function runPhoneMicAutoSync() {
+    const btn = $("auto-sync-btn");
+    const statusEl = $("auto-sync-status");
+    const badgeEl = $("auto-sync-badge");
+
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      const httpsUrl = `https://${window.location.hostname}:8443${window.location.pathname}`;
+      if (statusEl) {
+        statusEl.innerHTML = `iPhone requires HTTPS for mic access. <a href="${httpsUrl}" style="color:var(--accent);text-decoration:underline">Tap here to open ${httpsUrl}</a> (accept the local certificate once), then tap Auto-Sync again.`;
+      }
+      showToast("Open HTTPS (:8443) for phone mic");
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = "Listening...";
+    if (badgeEl) badgeEl.textContent = "Calibrating";
+    if (statusEl) statusEl.textContent = "Hold your phone still at the listening spot — playing 5 short calibration chirps...";
+
+    let stream = null;
+    let audioCtx = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioCtx();
+      const sampleRate = audioCtx.sampleRate || 48000;
+      const source = audioCtx.createMediaStreamSource(stream);
+      const proc = audioCtx.createScriptProcessor(4096, 1, 1);
+      const chunks = [];
+      proc.onaudioprocess = (ev) => {
+        chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+      };
+      source.connect(proc);
+      proc.connect(audioCtx.destination);
+
+      // Start 5-chirp probe on Pi while recording from phone mic
+      await api("/api/sync/chirp", { method: "POST", body: JSON.stringify({}) });
+      await new Promise((resolve) => setTimeout(resolve, 5700));
+
+      proc.disconnect();
+      source.disconnect();
+      stream.getTracks().forEach((t) => t.stop());
+      await audioCtx.close();
+      stream = null;
+      audioCtx = null;
+
+      btn.textContent = "Analyzing...";
+      if (statusEl) statusEl.textContent = "Cross-correlating speaker arrival times...";
+
+      // Flatten Float32 chunks to Int16 PCM and base64-encode
+      const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
+      const pcm = new Int16Array(totalLen);
+      let off = 0;
+      for (const c of chunks) {
+        for (let i = 0; i < c.length; i++) {
+          const s = Math.max(-1, Math.min(1, c[i]));
+          pcm[off++] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+      }
+      const bytes = new Uint8Array(pcm.buffer);
+      let bin = "";
+      const step = 0x8000;
+      for (let i = 0; i < bytes.length; i += step) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+      }
+      const pcm_b64 = btoa(bin);
+
+      const res = await api("/api/sync/analyze", {
+        method: "POST",
+        body: JSON.stringify({ pcm_b64, sample_rate: sampleRate, apply: true }),
+      });
+
+      const summary = Object.entries(res.new_delays_ms || {})
+        .map(([ch, ms]) => `${ch} ${ms}ms`)
+        .join(" · ");
+      if (badgeEl) badgeEl.textContent = `Aligned (${res.spread_before_ms}ms → ~0ms)`;
+      if (statusEl) statusEl.textContent = `Aligned ${res.detected_count} speakers (was ${res.spread_before_ms} ms spread): ${summary}`;
+      showToast("Speakers aligned!");
+      await refresh();
+      if (state?.settings?.speakers) syncTuningSlidersFromState(state.settings.speakers);
+    } catch (err) {
+      if (badgeEl) badgeEl.textContent = "Retry";
+      if (statusEl) statusEl.textContent = `Auto-Sync error: ${err.message}`;
+      showToast(`Sync failed: ${err.message}`);
+    } finally {
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      if (audioCtx) audioCtx.close().catch(() => {});
+      btn.disabled = false;
+      btn.textContent = "Auto-Sync (Phone Mic)";
+    }
   }
 
   function setPairSlot(ch) {
@@ -867,6 +983,7 @@
     renderInspector();
 
     if (!tuningInitialized) initTuningRows(s.speakers || {});
+    else syncTuningSlidersFromState(s.speakers || {});
   }
 
   async function saveSettings(payload, toastText) {
@@ -926,13 +1043,11 @@
       debounce(`insp-trim-${selectedSpeaker}`, () => saveSettings({ speakers: { [selectedSpeaker]: { trim_db: v } } }), 160);
     });
     $("insp-delay").addEventListener("input", (e) => {
-      $("insp-delay-val").textContent = `${e.target.value} ms`;
-    });
-    $("insp-delay").addEventListener("change", (e) => {
       const ms = Number(e.target.value);
+      $("insp-delay-val").textContent = `${ms} ms`;
       if (state?.speakers?.[selectedSpeaker]) state.speakers[selectedSpeaker].delay_ms = ms;
       renderRoomViz();
-      saveSettings({ speakers: { [selectedSpeaker]: { delay_ms: ms } } }, `${selectedSpeaker} delay: ${ms} ms`);
+      debounce(`insp-delay-${selectedSpeaker}`, () => saveSettings({ speakers: { [selectedSpeaker]: { delay_ms: ms } } }), 90);
     });
 
     const setVol = (v) => {
@@ -1102,10 +1217,33 @@
     $("apply-delays-btn").addEventListener("click", () => {
       const speakers = {};
       CHANNELS.forEach((ch) => {
+        speakers[ch] = { delay_ms: 0 };
         const el = $(`delay-${ch}`);
-        if (el) speakers[ch] = { delay_ms: Number(el.value) };
+        if (el) {
+          el.value = 0;
+          $(`delay-val-${ch}`).textContent = "0 ms";
+        }
       });
-      saveSettings({ speakers }, "Delays applied");
+      saveSettings({ speakers }, "All delays reset to 0 ms");
+    });
+
+    if ($("auto-sync-btn")) {
+      $("auto-sync-btn").addEventListener("click", runPhoneMicAutoSync);
+    }
+    if ($("sync-clicks-stop-btn")) {
+      $("sync-clicks-stop-btn").addEventListener("click", () => {
+        api("/api/action", { method: "POST", body: JSON.stringify({ action: "sync_clicks_stop" }) })
+          .then(() => showToast("Sync clicks stopped"))
+          .catch((e) => showToast(`Error: ${e.message}`));
+      });
+    }
+    document.querySelectorAll("[data-sync-click]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.dataset.syncClick;
+        api("/api/action", { method: "POST", body: JSON.stringify({ action: `sync_clicks:${mode}` }) })
+          .then(() => showToast(`Clicks: ${btn.textContent} — drag delays live`))
+          .catch((e) => showToast(`Error: ${e.message}`));
+      });
     });
 
     $("airplay-name-form").addEventListener("submit", (e) => {

@@ -23,7 +23,11 @@ import json
 import mimetypes
 import pathlib
 import secrets
+import socket
+import ssl
+import subprocess
 import sys
+import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
@@ -134,9 +138,9 @@ class SurroundRequestHandler(BaseHTTPRequestHandler):
         morsel = jar.get(COOKIE_NAME)
         return bool(morsel and self.server.valid_session_token(morsel.value))
 
-    def _read_json_body(self) -> Dict[str, Any]:
+    def _read_json_body(self, max_bytes: int = 65536) -> Dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0 or length > 65536:
+        if length <= 0 or length > max_bytes:
             return {}
         raw = self.rfile.read(length)
         data = json.loads(raw.decode("utf-8"))
@@ -198,7 +202,8 @@ class SurroundRequestHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
 
         try:
-            body = self._read_json_body()
+            max_len = 2_500_000 if path == "/api/sync/analyze" else 65536
+            body = self._read_json_body(max_bytes=max_len)
         except Exception as exc:
             self._send_json({"ok": False, "error": f"Invalid JSON: {exc}"}, HTTPStatus.BAD_REQUEST)
             return
@@ -308,7 +313,60 @@ class SurroundRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return
 
+        if path == "/api/sync/chirp":
+            try:
+                res = self.server.backend.play_sync_chirps()
+                self._send_json(res)
+            except (ValueError, RuntimeError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+
+        if path == "/api/sync/analyze":
+            try:
+                res = self.server.backend.analyze_sync_recording(
+                    pcm_b64=str(body.get("pcm_b64", "")),
+                    sample_rate=int(body.get("sample_rate", 48000)),
+                    apply=bool(body.get("apply", True)),
+                )
+                self._send_json(res)
+            except (ValueError, RuntimeError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+
         self._send_json({"ok": False, "error": "Unknown endpoint"}, HTTPStatus.NOT_FOUND)
+
+
+def ensure_self_signed_cert(cert_dir: pathlib.Path) -> Optional[Tuple[pathlib.Path, pathlib.Path]]:
+    """Generate a local self-signed TLS cert (SAN: hostname.local + LAN IP) for HTTPS phone-mic sync."""
+    cert_path = cert_dir / "tls.crt"
+    key_path = cert_dir / "tls.key"
+    if cert_path.is_file() and key_path.is_file():
+        return cert_path, key_path
+    cert_dir.mkdir(parents=True, exist_ok=True)
+    hostname = socket.gethostname()
+    sans = [f"DNS:{hostname}.local", f"DNS:{hostname}", "DNS:localhost", "IP:127.0.0.1"]
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.168.0.1", 80))
+        lan_ip = s.getsockname()[0]
+        s.close()
+        if lan_ip and f"IP:{lan_ip}" not in sans:
+            sans.append(f"IP:{lan_ip}")
+    except Exception:
+        pass
+    cmd = [
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", str(key_path), "-out", str(cert_path),
+        "-days", "1825", "-subj", f"/CN={hostname}.local",
+        "-addext", f"subjectAltName={','.join(sans)}",
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        if res.returncode == 0 and cert_path.is_file() and key_path.is_file():
+            return cert_path, key_path
+    except Exception:
+        pass
+    return None
 
 
 def main() -> int:
@@ -348,6 +406,22 @@ def main() -> int:
     port = args.port or int(cfg.get("WEB_PORT", "8080"))
 
     server = SurroundHTTPServer((host, port), backend)
+    https_server: Optional[SurroundHTTPServer] = None
+    https_port = int(cfg.get("WEB_HTTPS_PORT", "8443"))
+    if https_port > 0:
+        cert_pair = ensure_self_signed_cert(pathlib.Path.home() / ".config" / "airplay-surround")
+        if cert_pair:
+            try:
+                https_server = SurroundHTTPServer((host, https_port), backend)
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.load_cert_chain(certfile=str(cert_pair[0]), keyfile=str(cert_pair[1]))
+                https_server.socket = ctx.wrap_socket(https_server.socket, server_side=True)
+                threading.Thread(target=https_server.serve_forever, daemon=True).start()
+                sys.stderr.write(f"[web] Companion HTTPS UI (for phone-mic sync) listening on https://{host}:{https_port}\n")
+            except Exception as exc:
+                sys.stderr.write(f"[web] HTTPS listener skipped: {exc}\n")
+                https_server = None
+
     sys.stderr.write(f"[web] AirPlay Surround UI listening on http://{host}:{port} (lan_only={server.lan_only})\n")
     try:
         server.serve_forever()
@@ -355,6 +429,9 @@ def main() -> int:
         pass
     finally:
         server.server_close()
+        if https_server:
+            https_server.shutdown()
+            https_server.server_close()
     return 0
 
 
