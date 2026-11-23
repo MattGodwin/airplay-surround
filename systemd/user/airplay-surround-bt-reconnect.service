@@ -4,6 +4,7 @@ After=bluetooth.target wireplumber.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=45
 ExecStart=@REPO_DIR@/scripts/bt-reconnect.sh
 StandardOutput=journal
 StandardError=journal

@@ -10,12 +10,12 @@ source "${REPO_DIR}/install.d/00-common.sh"
 for hci in /sys/class/bluetooth/hci*; do
   [[ -e "$hci" ]] || continue
   hci_name="$(basename "$hci")"
-  sudo -n hciconfig "$hci_name" up >/dev/null 2>&1 || true
-  sudo -n hciconfig "$hci_name" lp NONE >/dev/null 2>&1 || true
-  sudo -n hciconfig "$hci_name" lm CENTRAL,ACCEPT >/dev/null 2>&1 || true
+  timeout 3 sudo -n hciconfig "$hci_name" up >/dev/null 2>&1 || true
+  timeout 3 sudo -n hciconfig "$hci_name" lp NONE >/dev/null 2>&1 || true
+  timeout 3 sudo -n hciconfig "$hci_name" lm CENTRAL,ACCEPT >/dev/null 2>&1 || true
   # 3.2 s page timeout (5120 slots * 0.625 ms; catches KALLSUP's 1.28-2.56 s page-scan window without 5.12 s stalls)
-  sudo -n hciconfig "$hci_name" pageto 5120 >/dev/null 2>&1 || true
-  sudo -n btmgmt -i "$hci_name" fast-conn off >/dev/null 2>&1 || true
+  timeout 3 sudo -n hciconfig "$hci_name" pageto 5120 >/dev/null 2>&1 || true
+  # Note: FastConnectable = false is already set in /etc/bluetooth/main.conf; avoid btmgmt here (hangs without TTY)
   # Disable USB autosuspend on any USB Bluetooth adapter (e.g. ASUS BT400 / BCM20702A1 on hci1)
   usb_dev="$(readlink -f "${hci}/device/.." 2>/dev/null || true)"
   if [[ -n "$usb_dev" && -w "${usb_dev}/power/control" || -f "${usb_dev}/power/control" ]]; then
@@ -39,10 +39,10 @@ done
 #   3) 5.0 s Link Supervision Timeout (0x1f40 = 8000 slots) so brief 2.4 GHz fades ride through cleanly
 for hci_name in hci0 hci1; do
   [[ -e "/sys/class/bluetooth/${hci_name}" ]] || continue
-  for h in $(hcitool -i "$hci_name" con 2>/dev/null | awk '/handle/ {for(i=1;i<=NF;i++) if($i=="handle") print $(i+1)}'); do
+  for h in $(timeout 3 hcitool -i "$hci_name" con 2>/dev/null | awk '/handle/ {for(i=1;i<=NF;i++) if($i=="handle") print $(i+1)}'); do
     hx="$(printf '0x%02x' "$h")"
-    sudo -n hcitool -i "$hci_name" cmd 0x01 0x000f "$hx" 0x00 0x1c 0xfe >/dev/null 2>&1 || true
-    sudo -n hcitool -i "$hci_name" cmd 0x02 0x000d "$hx" 0x00 0x00 0x00 >/dev/null 2>&1 || true
-    sudo -n hcitool -i "$hci_name" cmd 0x03 0x0037 "$hx" 0x00 0x40 0x1f >/dev/null 2>&1 || true
+    timeout 3 sudo -n hcitool -i "$hci_name" cmd 0x01 0x000f "$hx" 0x00 0x1c 0xfe >/dev/null 2>&1 || true
+    timeout 3 sudo -n hcitool -i "$hci_name" cmd 0x02 0x000d "$hx" 0x00 0x00 0x00 >/dev/null 2>&1 || true
+    timeout 3 sudo -n hcitool -i "$hci_name" cmd 0x03 0x0037 "$hx" 0x00 0x40 0x1f >/dev/null 2>&1 || true
   done
 done
