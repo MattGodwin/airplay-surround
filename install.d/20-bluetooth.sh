@@ -171,8 +171,8 @@ SPA_OVERRIDE_DIR="/usr/local/lib/airplay-surround-spa"
 SPA_SBC_SO="${SPA_OVERRIDE_DIR}/bluez5/libspa-codec-bluez5-sbc.so"
 SPA_VER_STAMP="${SPA_OVERRIDE_DIR}/.pw-version"
 
-if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" != "${PW_UPSTREAM_VER}-mono17-48k-2dh3" ]]; then
-  log_info "Building multi-SBC SPA plugin for PipeWire ${PW_UPSTREAM_VER} (48kHz Mono bitpool 17, 1:1 2-DH3 353B packets)..."
+if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" != "${PW_UPSTREAM_VER}-mono17-fixed-48k-2dh3" ]]; then
+  log_info "Building multi-SBC SPA plugin for PipeWire ${PW_UPSTREAM_VER} (fixed 48kHz Mono bitpool 17, ABR off, 1:1 2-DH3)..."
   if ! dpkg -s libsbc-dev >/dev/null 2>&1 || ! dpkg -s libspa-0.2-dev >/dev/null 2>&1; then
     sudo apt-get update -qq
     sudo apt-get install -y -qq libsbc-dev libspa-0.2-dev
@@ -187,15 +187,19 @@ if [[ ! -f "$SPA_SBC_SO" ]] || [[ "$(cat "$SPA_VER_STAMP" 2>/dev/null || true)" 
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 src = p.read_text(encoding="utf-8")
-# Cap mono default bitpool to 17 (~126 kbps mono = ~252 kbps stereo equiv, 42 B/frame)
-# and cap packet MTU to 355 B so 8 frames (= 1024 samples = 21.33 ms = 1:1 PipeWire quantum)
-# fit into a single unfragmented 3-slot 2-DH3 packet (353 B ACL <= 367 B) with zero sawtooth jitter.
+# Lock mono bitpool to 17 (~126 kbps mono, 42 B/frame) and disable ABR bitpool reduction:
+#   - 8 frames = 1024 samples = 21.33 ms = exact 2x512 PipeWire quantum in ONE 353 B 2-DH3 packet!
+#   - ABR dropping bitpool 17->12 STILL uses 3 Bluetooth slots (zero RF savings!) while packing 10 frames
+#     (26.67 ms = 1280 samples), adding +5.34 ms lag to rears and causing quantum-beating dropouts!
 src = src.replace("return xq ? 39 : 29;", "return xq ? 39 : 17;")
 src = src.replace("return xq ? 43 : 32;", "return xq ? 43 : 17;")
+src = src.replace(".abr_process = codec_abr_process,", ".abr_process = NULL,")
+src = src.replace(".reduce_bitpool = codec_reduce_bitpool,", ".reduce_bitpool = NULL,")
+src = src.replace(".increase_bitpool = codec_increase_bitpool,", ".increase_bitpool = NULL,")
 if "this->mtu = mtu;" not in src:
     raise SystemExit("Unexpected a2dp-codec-sbc.c mtu assignment")
 src = src.replace("this->mtu = mtu;", "this->mtu = (mtu > 355) ? 355 : mtu;", 1)
-# Lock advertised A2DP capabilities to 48 kHz + MONO only so remote-initiated reconnects (e.g. Boom 2)
+# Lock advertised A2DP capabilities to 48 kHz + MONO only so remote-initiated reconnects
 # can NEVER negotiate 44.1 kHz stereo SBC and break latency/airtime alignment!
 src = re.sub(
     r'\.frequency\s*=\s*SBC_SAMPLING_FREQ_48000\s*\|\s*SBC_SAMPLING_FREQ_44100\s*\|\s*SBC_SAMPLING_FREQ_32000\s*\|\s*SBC_SAMPLING_FREQ_16000',
@@ -225,13 +229,13 @@ const struct media_codec a2dp_codec_sbc_##idx = { \\
 \t.init = codec_init, \\
 \t.deinit = codec_deinit, \\
 \t.get_block_size = codec_get_block_size, \\
-\t.abr_process = codec_abr_process, \\
+\t.abr_process = NULL, \\
 \t.start_encode = codec_start_encode, \\
 \t.encode = codec_encode, \\
 \t.start_decode = codec_start_decode, \\
 \t.decode = codec_decode, \\
-\t.reduce_bitpool = codec_reduce_bitpool, \\
-\t.increase_bitpool = codec_increase_bitpool, \\
+\t.reduce_bitpool = NULL, \\
+\t.increase_bitpool = NULL, \\
 \t.get_delay = codec_get_delay, \\
 };
 
@@ -262,9 +266,9 @@ PY
     $(pkg-config --libs sbc) -lm
   sudo install -d "${SPA_OVERRIDE_DIR}/bluez5"
   sudo install -m 0644 "${SBC_BUILD_DIR}/libspa-codec-bluez5-sbc.so" "$SPA_SBC_SO"
-  printf '%s\n' "${PW_UPSTREAM_VER}-mono17-48k-2dh3" | sudo tee "$SPA_VER_STAMP" >/dev/null
+  printf '%s\n' "${PW_UPSTREAM_VER}-mono17-fixed-48k-2dh3" | sudo tee "$SPA_VER_STAMP" >/dev/null
   rm -rf "$SBC_BUILD_DIR"
-  log_ok "Built and installed ${SPA_SBC_SO} (PipeWire ${PW_UPSTREAM_VER}, 48kHz mono17 1:1 2-DH3)"
+  log_ok "Built and installed ${SPA_SBC_SO} (PipeWire ${PW_UPSTREAM_VER}, fixed 48kHz mono17 1:1 2-DH3)"
 else
   log_ok "Multi-SBC SPA plugin already installed for PipeWire ${PW_UPSTREAM_VER}"
 fi

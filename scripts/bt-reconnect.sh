@@ -186,47 +186,52 @@ if [[ "${EQ_AUTO_BOOM:-1}" == "1" && -n "${SPEAKER_FC_MAC:-}" ]]; then
   fi
 fi
 
-# Guard against speaker-initiated "> ACL" dual-role scatternet on any adapter with >=2 speakers
-# (Broadcom BCM20702A1 USB BT400 drops ~20-30% of A2DP packets if one speaker connects incoming "> ACL"
-# and another connects outgoing "< ACL" — reconnecting from the Pi side forces a single CENTRAL piconet!)
-for hci_name in hci0 hci1; do
-  [[ -e "/sys/class/bluetooth/${hci_name}" ]] || continue
-  con_out="$(hcitool -i "$hci_name" con 2>/dev/null || true)"
-  total_acl="$(printf '%s\n' "$con_out" | grep -c 'ACL ' || true)"
-  if (( total_acl >= 2 )); then
-    while read -r in_mac; do
-      [[ -n "$in_mac" ]] || continue
-      mac_u="${in_mac^^}"
-      obj="/org/bluez/${hci_name}/dev_${mac_u//:/_}"
-      log_warn "Detected incoming (> ACL) scatternet link ${mac_u} on ${hci_name}; reconnecting as Pi-initiated CENTRAL..."
-      timeout 5 busctl call org.bluez "$obj" org.bluez.Device1 Disconnect >/dev/null 2>&1 || true
-      sleep 1.5
-      if bt_device_connect "$mac_u" "$hci_name"; then
-        RECONNECTED=$((RECONNECTED + 1))
-        sleep 1
-      fi
-    done < <(printf '%s\n' "$con_out" | awk '$1==">" && $2=="ACL" {print $3}')
-  fi
-done
+# Guard against speaker-initiated "> ACL" dual-role scatternet & self-heal adapter tuning.
+# Throttle HCI ioctls to once every 60 s (unless a speaker just reconnected) so we never poke
+# active Bluetooth controllers unnecessarily during prolonged movie viewing!
+TUNE_CHECK_STAMP="${STATE_RUNTIME_DIR}/bt_tune_check.ts"
+LAST_TUNE_CHECK="$(cat "$TUNE_CHECK_STAMP" 2>/dev/null || echo 0)"
+if [[ $RECONNECTED -gt 0 || $FORCE_NOW -eq 1 ]] || (( NOW_TS - LAST_TUNE_CHECK >= 60 )); then
+  printf '%s\n' "$NOW_TS" > "$TUNE_CHECK_STAMP" 2>/dev/null || true
 
-# Self-heal adapter RF tuning if a reboot, USB hiccup, or new ACL connection left SNIFF/PERIPHERAL active
-NEED_TUNE=0
-if [[ $RECONNECTED -gt 0 ]]; then
-  NEED_TUNE=1
-else
-  CUR_HANDLES="$(for a in hci0 hci1; do [[ -e "/sys/class/bluetooth/$a" ]] && hcitool -i "$a" con 2>/dev/null | awk -v a="$a" '/handle/ {for(i=1;i<=NF;i++) if($i=="handle") print a":"$(i+1)}'; done | sort | tr '\n' ' ')"
-  PREV_HANDLES="$(cat "${STATE_RUNTIME_DIR}/bt_tuned_handles" 2>/dev/null || true)"
-  if [[ "$CUR_HANDLES" != "$PREV_HANDLES" ]]; then
-    NEED_TUNE=1
-  elif hciconfig -a 2>/dev/null | grep -qE 'Link policy:.*(SNIFF|RSWITCH)|Link mode:.*PERIPHERAL'; then
-    NEED_TUNE=1
-  fi
-fi
+  for hci_name in hci0 hci1; do
+    [[ -e "/sys/class/bluetooth/${hci_name}" ]] || continue
+    con_out="$(timeout 3 hcitool -i "$hci_name" con 2>/dev/null || true)"
+    total_acl="$(printf '%s\n' "$con_out" | grep -c 'ACL ' || true)"
+    if (( total_acl >= 2 )); then
+      while read -r in_mac; do
+        [[ -n "$in_mac" ]] || continue
+        mac_u="${in_mac^^}"
+        obj="/org/bluez/${hci_name}/dev_${mac_u//:/_}"
+        log_warn "Detected incoming (> ACL) scatternet link ${mac_u} on ${hci_name}; reconnecting as Pi-initiated CENTRAL..."
+        timeout 5 busctl call org.bluez "$obj" org.bluez.Device1 Disconnect >/dev/null 2>&1 || true
+        sleep 1.5
+        if bt_device_connect "$mac_u" "$hci_name"; then
+          RECONNECTED=$((RECONNECTED + 1))
+          sleep 1
+        fi
+      done < <(printf '%s\n' "$con_out" | awk '$1==">" && $2=="ACL" {print $3}')
+    fi
+  done
 
-if [[ $NEED_TUNE -eq 1 ]]; then
-  "${REPO_DIR}/scripts/bt-adapter-tune.sh" >/dev/null 2>&1 || true
-  CUR_HANDLES="$(for a in hci0 hci1; do [[ -e "/sys/class/bluetooth/$a" ]] && hcitool -i "$a" con 2>/dev/null | awk -v a="$a" '/handle/ {for(i=1;i<=NF;i++) if($i=="handle") print a":"$(i+1)}'; done | sort | tr '\n' ' ')"
-  printf '%s' "$CUR_HANDLES" > "${STATE_RUNTIME_DIR}/bt_tuned_handles" 2>/dev/null || true
+  NEED_TUNE=0
+  if [[ $RECONNECTED -gt 0 ]]; then
+    NEED_TUNE=1
+  else
+    CUR_HANDLES="$(for a in hci0 hci1; do [[ -e "/sys/class/bluetooth/$a" ]] && timeout 3 hcitool -i "$a" con 2>/dev/null | awk -v a="$a" '/handle/ {for(i=1;i<=NF;i++) if($i=="handle") print a":"$(i+1)}'; done | sort | tr '\n' ' ')"
+    PREV_HANDLES="$(cat "${STATE_RUNTIME_DIR}/bt_tuned_handles" 2>/dev/null || true)"
+    if [[ "$CUR_HANDLES" != "$PREV_HANDLES" ]]; then
+      NEED_TUNE=1
+    elif timeout 3 hciconfig -a 2>/dev/null | grep -qE 'Link policy:.*(SNIFF|RSWITCH)|Link mode:.*PERIPHERAL'; then
+      NEED_TUNE=1
+    fi
+  fi
+
+  if [[ $NEED_TUNE -eq 1 ]]; then
+    "${REPO_DIR}/scripts/bt-adapter-tune.sh" >/dev/null 2>&1 || true
+    CUR_HANDLES="$(for a in hci0 hci1; do [[ -e "/sys/class/bluetooth/$a" ]] && timeout 3 hcitool -i "$a" con 2>/dev/null | awk -v a="$a" '/handle/ {for(i=1;i<=NF;i++) if($i=="handle") print a":"$(i+1)}'; done | sort | tr '\n' ' ')"
+    printf '%s' "$CUR_HANDLES" > "${STATE_RUNTIME_DIR}/bt_tuned_handles" 2>/dev/null || true
+  fi
 fi
 
 if [[ $EQ_CHANGED -eq 1 ]]; then
@@ -257,7 +262,15 @@ if [[ "$IDLE_MIN" =~ ^[0-9]+$ ]] && (( IDLE_MIN > 0 )); then
   done
 
   if (( ANY_CONNECTED == 1 )); then
-    AUDIO_LIVE="$(python3 - "${STATE_RUNTIME_DIR}" <<'PY'
+    PROBE_STAMP="${STATE_RUNTIME_DIR}/last_silence_probe.ts"
+    LAST_PROBE="$(cat "$PROBE_STAMP" 2>/dev/null || echo 0)"
+    # Only sample quad_sink at most once every 60 s (and skip pw-record completely when AirPlay is idle!)
+    # so we NEVER mutate the live PipeWire audio graph every 15 s during prolonged movie viewing.
+    if [[ ! -f "$LAST_AUDIO_FILE" || $RECONNECTED -gt 0 ]]; then
+      printf '%s\n' "$NOW_TS" > "$LAST_AUDIO_FILE" 2>/dev/null || true
+    elif (( NOW_TS - LAST_PROBE >= 60 )); then
+      printf '%s\n' "$NOW_TS" > "$PROBE_STAMP" 2>/dev/null || true
+      AUDIO_LIVE="$(python3 - "${STATE_RUNTIME_DIR}" <<'PY'
 import json, os, select, struct, subprocess, sys, time
 
 state_dir = sys.argv[1]
@@ -274,8 +287,14 @@ for fn in ("demo.json", "sync-clicks.json"):
         except Exception:
             pass
 
-# 2. Sample 160 ms of quad_sink (4ch S16LE @ 48kHz) — catches BOTH AirPlay-idle AND AirPlay-paused zeros!
-# Peak > 16 (~ -66 dBFS) counts as real audio so quiet movie scenes never falsely trigger silence.
+# 2. If AirPlay is already idle, no need to attach pw-record to the PipeWire graph at all!
+ap_file = os.path.join(state_dir, "airplay.state")
+ap_state = open(ap_file).read().strip().split()[0] if os.path.isfile(ap_file) else "idle"
+if ap_state != "active":
+    print("0")
+    sys.exit(0)
+
+# 3. AirPlay is active: probe 160 ms of quad_sink once per minute to catch paused-on-zeros
 try:
     proc = subprocess.Popen(
         ["pw-record", "--target", "quad_sink", "--rate", "48000", "--channels", "4", "--format", "s16", "-"],
@@ -306,24 +325,22 @@ try:
             print("1")
             sys.exit(0)
 except Exception:
-    # Fail safe: if pw-record is unavailable, treat active AirPlay as live audio
-    ap_file = os.path.join(state_dir, "airplay.state")
-    if os.path.isfile(ap_file) and open(ap_file).read().strip().startswith("active"):
-        print("1")
-        sys.exit(0)
+    print("1")
+    sys.exit(0)
 
 print("0")
 PY
 )"
-    if [[ "$AUDIO_LIVE" == "1" || ! -f "$LAST_AUDIO_FILE" || $RECONNECTED -gt 0 ]]; then
-      printf '%s\n' "$NOW_TS" > "$LAST_AUDIO_FILE" 2>/dev/null || true
-    else
-      LAST_TS="$(cat "$LAST_AUDIO_FILE" 2>/dev/null || echo "$NOW_TS")"
-      IDLE_LIMIT_SEC=$(( IDLE_MIN * 60 ))
-      if (( NOW_TS - LAST_TS >= IDLE_LIMIT_SEC )); then
-        log_info "No audio for ${IDLE_MIN} min (${IDLE_LIMIT_SEC}s) — auto-disconnecting speakers..."
-        exec 9>&-
-        exec "${REPO_DIR}/scripts/power.sh" idle-sleep
+      if [[ "$AUDIO_LIVE" == "1" ]]; then
+        printf '%s\n' "$NOW_TS" > "$LAST_AUDIO_FILE" 2>/dev/null || true
+      else
+        LAST_TS="$(cat "$LAST_AUDIO_FILE" 2>/dev/null || echo "$NOW_TS")"
+        IDLE_LIMIT_SEC=$(( IDLE_MIN * 60 ))
+        if (( NOW_TS - LAST_TS >= IDLE_LIMIT_SEC )); then
+          log_info "No audio for ${IDLE_MIN} min (${IDLE_LIMIT_SEC}s) — auto-disconnecting speakers..."
+          exec 9>&-
+          exec "${REPO_DIR}/scripts/power.sh" idle-sleep
+        fi
       fi
     fi
   fi
