@@ -134,6 +134,7 @@ SHAIRPORT_BIN="$(command -v shairport-sync)"
 sed \
   -e "s|@SHAIRPORT_BIN@|${SHAIRPORT_BIN}|g" \
   -e "s|@HOME@|${HOME}|g" \
+  -e "s|@REPO_DIR@|${REPO_DIR}|g" \
   "${REPO_DIR}/systemd/user/airplay-surround-shairport.service" \
   > "${HOME}/.config/systemd/user/airplay-surround-shairport.service"
 

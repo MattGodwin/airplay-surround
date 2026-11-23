@@ -6,7 +6,9 @@ PartOf=pipewire.service
 
 [Service]
 Type=simple
+ExecStartPre=-@REPO_DIR@/scripts/shairport-hook.sh idle
 ExecStart=@SHAIRPORT_BIN@ -c @HOME@/.config/shairport-sync/shairport-sync.conf
+ExecStopPost=-@REPO_DIR@/scripts/shairport-hook.sh idle
 Restart=always
 RestartSec=3
 

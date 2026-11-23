@@ -1139,8 +1139,6 @@ class SurroundBackend:
         """Play the sample-locked 5-speaker acoustic calibration chirp sequence (FL, FR, RL, RR, FC)."""
         if self.is_standby():
             raise ValueError("System is off — tap Turn On first.")
-        if self.get_airplay_playing().get("playing"):
-            raise ValueError("Pause AirPlay playback before running Auto-Sync.")
         settings = self.get_audio_settings()
         if settings.get("master_muted") or int(settings.get("master_volume", 0)) < 10:
             raise ValueError("Unmute and raise Master Volume to at least 15% before Auto-Sync.")
