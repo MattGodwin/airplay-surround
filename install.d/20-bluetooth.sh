@@ -193,9 +193,13 @@ src = p.read_text(encoding="utf-8")
 #     (26.67 ms = 1280 samples), adding +5.34 ms lag to rears and causing quantum-beating dropouts!
 src = src.replace("return xq ? 39 : 29;", "return xq ? 39 : 17;")
 src = src.replace("return xq ? 43 : 32;", "return xq ? 43 : 17;")
-src = src.replace(".abr_process = codec_abr_process,", ".abr_process = NULL,")
-src = src.replace(".reduce_bitpool = codec_reduce_bitpool,", ".reduce_bitpool = NULL,")
-src = src.replace(".increase_bitpool = codec_increase_bitpool,", ".increase_bitpool = NULL,")
+# Lock bitpool at 17 by making codec_reduce_bitpool a clean no-op (never NULL-deref abr_process!)
+src = re.sub(
+    r'(static int codec_reduce_bitpool\(void \*data\)\s*\{)',
+    r'\1\n\t(void)data;\n\treturn -ENOTSUP;',
+    src,
+    count=1,
+)
 if "this->mtu = mtu;" not in src:
     raise SystemExit("Unexpected a2dp-codec-sbc.c mtu assignment")
 src = src.replace("this->mtu = mtu;", "this->mtu = (mtu > 355) ? 355 : mtu;", 1)
@@ -229,13 +233,13 @@ const struct media_codec a2dp_codec_sbc_##idx = { \\
 \t.init = codec_init, \\
 \t.deinit = codec_deinit, \\
 \t.get_block_size = codec_get_block_size, \\
-\t.abr_process = NULL, \\
+\t.abr_process = codec_abr_process, \\
 \t.start_encode = codec_start_encode, \\
 \t.encode = codec_encode, \\
 \t.start_decode = codec_start_decode, \\
 \t.decode = codec_decode, \\
-\t.reduce_bitpool = NULL, \\
-\t.increase_bitpool = NULL, \\
+\t.reduce_bitpool = codec_reduce_bitpool, \\
+\t.increase_bitpool = codec_increase_bitpool, \\
 \t.get_delay = codec_get_delay, \\
 };
 
