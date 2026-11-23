@@ -288,6 +288,14 @@ for hci in /sys/class/bluetooth/hci*; do
   sudo btmgmt -i "$hci_name" fast-conn off >/dev/null 2>&1 || true
 done
 
+# When dual adapters (hci0 + hci1) are co-located on the Pi, partition the 79 Bluetooth 2.4 GHz
+# channels into two non-overlapping halves with a 4 MHz guard band (hci0: ch 0-37, hci1: ch 41-78)
+# so the two radios never blind each other during simultaneous 5-speaker A2DP streaming.
+if [[ -e /sys/class/bluetooth/hci0 && -e /sys/class/bluetooth/hci1 ]]; then
+  sudo hcitool -i hci0 cmd 0x03 0x003f 0xff 0xff 0xff 0xff 0x3f 0x00 0x00 0x00 0x00 0x00 >/dev/null 2>&1 || true
+  sudo hcitool -i hci1 cmd 0x03 0x003f 0x00 0x00 0x00 0x00 0x00 0xfe 0xff 0xff 0xff 0x7f >/dev/null 2>&1 || true
+fi
+
 # Grant realtime scheduling priority to PipeWire / WirePlumber / filter-chain audio threads
 sudo tee /etc/security/limits.d/95-airplay-surround-rt.conf >/dev/null <<EOF
 # Managed by airplay-surround: realtime audio thread scheduling for tight multi-speaker sync
