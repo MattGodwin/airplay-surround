@@ -33,7 +33,7 @@ DEMO_SEGMENTS = [
 ]
 REAR_PRESETS = ("quiet", "medium", "loud", "custom")
 REAR_PRESET_DB = {"quiet": -6.0, "medium": 0.0, "loud": 4.0}
-UPMIX_MODES = ("psd", "filter-chain")
+UPMIX_MODES = ("cinema_3d", "psd", "filter-chain")
 
 # Curated EQ profiles grounded in IKEA KALLSUP acoustics:
 #   - 1.8" (45 mm) 3W full-range mono driver in a 70 mm sealed plastic cube

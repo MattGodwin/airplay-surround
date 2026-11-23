@@ -372,12 +372,14 @@
         <article class="card">
           <div class="card-head">
             <h2>Upmix</h2>
-            <span class="meta-mono" id="upmix-mode-label">PSD</span>
+            <span class="meta-mono" id="upmix-mode-label">Cinema 3D</span>
           </div>
-          <div class="segmented two" role="group" aria-label="Upmix engine">
-            <button type="button" class="seg-btn active" data-upmix="psd">PipeWire PSD</button>
+          <div class="segmented" role="group" aria-label="Upmix engine">
+            <button type="button" class="seg-btn" data-upmix="cinema_3d">Cinema 3D</button>
+            <button type="button" class="seg-btn active" data-upmix="psd">PSD</button>
             <button type="button" class="seg-btn" data-upmix="filter-chain">L−R Matrix</button>
           </div>
+          <p id="upmix-mode-desc" class="help-text mt-12">Dolby-style center lock, widened front stage, and decorrelated 3D rear surround.</p>
           <div class="slider-field mt-12">
             <div class="field-head">
               <label for="upmix-rear-delay">Rear Delay</label>

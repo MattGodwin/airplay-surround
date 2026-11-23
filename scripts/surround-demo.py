@@ -248,16 +248,18 @@ def stop_existing() -> bool:
     return stopped
 
 
-def pick_target_sink() -> str:
+def pick_target_sinks() -> tuple[str, str]:
+    quad_target = "quad_sink"
+    stereo_target = "quad_sink"
     try:
         out = subprocess.check_output(["pw-dump", "Node"], text=True, stderr=subprocess.DEVNULL, timeout=3)
         if '"quad_sink"' in out:
-            return "quad_sink"
-        if '"quad_eq_in"' in out:
-            return "quad_eq_in"
+            quad_target = "quad_sink"
+        if '"quad_upmix_in"' in out:
+            stereo_target = "quad_upmix_in"
     except Exception:
         pass
-    return "quad_sink"
+    return quad_target, stereo_target
 
 
 def play_demo() -> int:
@@ -285,18 +287,18 @@ def play_demo() -> int:
     signal.signal(signal.SIGTERM, cleanup)
     signal.signal(signal.SIGINT, cleanup)
 
-    target = pick_target_sink()
+    quad_target, stereo_target = pick_target_sinks()
     state_file.write_text(
         json.dumps({"pid": os.getpid(), "started_at": time.time(), "duration_s": DURATION_S}),
         encoding="utf-8",
     )
 
     try:
-        child = subprocess.Popen(["pw-play", f"--target={target}", str(QUAD_WAV)])
+        child = subprocess.Popen(["pw-play", f"--target={quad_target}", str(QUAD_WAV)])
         if child.wait() != 0:
             return 1
         time.sleep(0.8)
-        child = subprocess.Popen(["pw-play", f"--target={target}", str(STEREO_WAV)])
+        child = subprocess.Popen(["pw-play", f"--target={stereo_target}", str(STEREO_WAV)])
         return child.wait()
     finally:
         cleanup()

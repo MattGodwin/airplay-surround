@@ -810,7 +810,14 @@
     document.querySelectorAll("[data-upmix]").forEach((b) => {
       b.classList.toggle("active", b.dataset.upmix === s.upmix_mode);
     });
-    $("upmix-mode-label").textContent = s.upmix_mode === "psd" ? "PSD" : "L−R";
+    const upmixMeta = {
+      cinema_3d: ["Cinema 3D", "Dolby-style center lock on Boom 2, widened front stage, and decorrelated 3D rear hemisphere (130 Hz–6.8 kHz, asymmetric Haas delay)."],
+      psd: ["PSD", "PipeWire built-in Phase-Shifted Delay upmixer — balanced surround for general music and casual listening."],
+      "filter-chain": ["L−R Matrix", "Classic passive L−R difference surround with symmetric rear delay."],
+    };
+    const [umLabel, umDesc] = upmixMeta[s.upmix_mode] || upmixMeta.psd;
+    $("upmix-mode-label").textContent = umLabel;
+    if ($("upmix-mode-desc")) $("upmix-mode-desc").textContent = umDesc;
     if (document.activeElement !== $("upmix-rear-delay")) {
       $("upmix-rear-delay").value = s.upmix_rear_delay_ms;
       $("upmix-rear-delay-val").textContent = `${s.upmix_rear_delay_ms} ms`;

@@ -106,7 +106,7 @@ printf '%s\n' "$EFF_EQ_PROFILE" > "${STATE_RUNTIME_DIR}/eq_mode.state" 2>/dev/nu
 # quad_sink holds Master Volume + Mute and feeds:
 #   (1) KALLSUP 4ch EQ + HPF -> quad_kalls_sink -> 4x KALLSUP loopbacks (FL/FR/RL/RR)
 #   (2) Optional Center/Sub (FC, e.g. Soundcore Boom 2) -> tapped BEFORE KALLSUP HPF -> quad_fc_bus -> quad_loopback_fc
-if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
+if [[ "$UPMIX_MODE" == "filter-chain" || "$UPMIX_MODE" == "cinema_3d" ]]; then
   TARGET_SINK="quad_upmix_in"
 else
   TARGET_SINK="quad_sink"
@@ -323,8 +323,80 @@ EOF
 EOF
     fi
 
-    # 3b. Optional Filter-Chain L-R Upmixer (feeds quad_sink)
-    if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
+    # 3b. Optional Filter-Chain Upmixer ("cinema_3d" Dolby-style or "filter-chain" L-R Matrix -> quad_sink)
+    if [[ "$UPMIX_MODE" == "cinema_3d" ]]; then
+      local rl_delay_sec rr_delay_sec
+      rl_delay_sec="$(ms_to_sec "$UPMIX_REAR_DELAY_MS")"
+      rr_delay_sec="$(ms_to_sec "$((UPMIX_REAR_DELAY_MS + 7))")"
+      cat <<EOF
+  {
+    name = libpipewire-module-filter-chain
+    args = {
+      node.description = "Surround (Cinema 3D Upmix)"
+      media.name       = "Surround Cinema 3D"
+      filter.graph = {
+        nodes = [
+          { type = builtin name = in_l       label = copy }
+          { type = builtin name = in_r       label = copy }
+          # Subtle front stereo widening (0.88*L - 0.10*R) expands stage wider than screen while Boom 2 anchors center
+          { type = builtin name = front_fl   label = mixer       control = { "Gain 1" = 0.88 "Gain 2" = -0.10 } }
+          { type = builtin name = front_fr   label = mixer       control = { "Gain 1" = -0.10 "Gain 2" = 0.88 } }
+          # Pure Dolby-style side extraction cancels centered dialogue (L==R) from rears
+          { type = builtin name = diff_rl    label = mixer       control = { "Gain 1" = 0.55 "Gain 2" = -0.55 } }
+          { type = builtin name = diff_rr    label = mixer       control = { "Gain 1" = -0.55 "Gain 2" = 0.55 } }
+          # Cinema rear spectral contour (130 Hz - 6.8 kHz) hides rear box localization & keeps sub anchored up front
+          { type = builtin name = rear_hp_rl label = bq_highpass control = { "Freq" = 130.0 "Q" = 0.707 } }
+          { type = builtin name = rear_hp_rr label = bq_highpass control = { "Freq" = 130.0 "Q" = 0.707 } }
+          { type = builtin name = rear_lp_rl label = bq_lowpass  control = { "Freq" = 6800.0 "Q" = 0.707 } }
+          { type = builtin name = rear_lp_rr label = bq_lowpass  control = { "Freq" = 6800.0 "Q" = 0.707 } }
+          # Staggered all-pass phase decorrelation + asymmetric Haas delays create an enveloping 3D hemisphere
+          { type = builtin name = rear_ap_rl label = bq_allpass  control = { "Freq" = 700.0 "Q" = 0.707 } }
+          { type = builtin name = rear_ap_rr label = bq_allpass  control = { "Freq" = 1650.0 "Q" = 0.707 } }
+          { type = builtin name = delay_rl   label = delay       config = { "max-delay" = 0.20 } control = { "Delay (s)" = ${rl_delay_sec} } }
+          { type = builtin name = delay_rr   label = delay       config = { "max-delay" = 0.20 } control = { "Delay (s)" = ${rr_delay_sec} } }
+        ]
+        links = [
+          { output = "in_l:Out"       input = "front_fl:In 1" }
+          { output = "in_r:Out"       input = "front_fl:In 2" }
+          { output = "in_l:Out"       input = "front_fr:In 1" }
+          { output = "in_r:Out"       input = "front_fr:In 2" }
+          { output = "in_l:Out"       input = "diff_rl:In 1" }
+          { output = "in_r:Out"       input = "diff_rl:In 2" }
+          { output = "in_l:Out"       input = "diff_rr:In 1" }
+          { output = "in_r:Out"       input = "diff_rr:In 2" }
+          { output = "diff_rl:Out"    input = "rear_hp_rl:In" }
+          { output = "diff_rr:Out"    input = "rear_hp_rr:In" }
+          { output = "rear_hp_rl:Out" input = "rear_lp_rl:In" }
+          { output = "rear_hp_rr:Out" input = "rear_lp_rr:In" }
+          { output = "rear_lp_rl:Out" input = "rear_ap_rl:In" }
+          { output = "rear_lp_rr:Out" input = "rear_ap_rr:In" }
+          { output = "rear_ap_rl:Out" input = "delay_rl:In" }
+          { output = "rear_ap_rr:Out" input = "delay_rr:In" }
+        ]
+        inputs  = [ "in_l:In" "in_r:In" ]
+        outputs = [ "front_fl:Out" "front_fr:Out" "delay_rl:Out" "delay_rr:Out" ]
+      }
+      capture.props = {
+        node.name      = "quad_upmix_in"
+        node.group     = "quad_core"
+        media.class    = Audio/Sink
+        audio.channels = 2
+        audio.position = [ FL FR ]
+      }
+      playback.props = {
+        node.name          = "quad_upmix_out"
+        node.group         = "quad_core"
+        target.object      = "quad_sink"
+        node.passive       = true
+        node.dont-fallback = true
+        stream.dont-remix  = true
+        audio.channels     = 4
+        audio.position     = [ FL FR RL RR ]
+      }
+    }
+  }
+EOF
+    elif [[ "$UPMIX_MODE" == "filter-chain" ]]; then
       local rear_delay_sec
       rear_delay_sec="$(ms_to_sec "$UPMIX_REAR_DELAY_MS")"
       cat <<EOF
@@ -355,12 +427,14 @@ EOF
       }
       capture.props = {
         node.name      = "quad_upmix_in"
+        node.group     = "quad_core"
         media.class    = Audio/Sink
         audio.channels = 2
         audio.position = [ FL FR ]
       }
       playback.props = {
         node.name          = "quad_upmix_out"
+        node.group         = "quad_core"
         target.object      = "quad_sink"
         node.passive       = true
         node.dont-fallback = true
@@ -408,10 +482,12 @@ EOF
 )
           ;;
         *)
-          # center_sub (default, tuned for Soundcore Boom 2): -3.1 dB summing headroom (zero S16LE clipping),
+          # center_sub (default, tuned for Soundcore Boom 2): summing headroom (zero S16LE clipping),
           # 32 Hz subsonic HPF + tight +2.0 dB sub-bass shelf + +1.0 dB vocal presence @ 1.5 kHz
+          local fc_gain="0.35"
+          [[ "$UPMIX_MODE" == "cinema_3d" ]] && fc_gain="0.42"
           fc_nodes=$(cat <<EOF
-          { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = 0.35 "Gain 2" = 0.35 } }
+          { type = builtin name = fc_sum    label = mixer       control = { "Gain 1" = ${fc_gain} "Gain 2" = ${fc_gain} } }
           { type = builtin name = fc_subhp  label = bq_highpass control = { "Freq" = 32.0 "Q" = 0.707 } }
           { type = builtin name = fc_shelf  label = bq_lowshelf control = { "Freq" = ${FC_CROSSOVER_HZ}.0 "Q" = 0.707 "Gain" = 2.0 } }
           { type = builtin name = fc_stage2 label = bq_peaking  control = { "Freq" = 1500.0 "Q" = 1.1 "Gain" = 1.0 } }
@@ -575,7 +651,10 @@ EOF
   } > "${fc_dir}/20-airplay-surround-routing.conf"
 
   # 4. Client-side PSD upmix drop-ins (when UPMIX_MODE=psd)
-  if [[ "$UPMIX_MODE" == "filter-chain" ]]; then
+  if [[ "$UPMIX_MODE" == "cinema_3d" ]]; then
+    rm -f "${cli_dir}/20-airplay-surround-upmix.conf" "${pulse_dir}/20-airplay-surround-upmix.conf"
+    log_ok "Rendered PipeWire routing (EQ=${EQ_ENABLED}, Cinema 3D Dolby-style upmix rear-delay=${UPMIX_REAR_DELAY_MS}/$((UPMIX_REAR_DELAY_MS + 7))ms)"
+  elif [[ "$UPMIX_MODE" == "filter-chain" ]]; then
     rm -f "${cli_dir}/20-airplay-surround-upmix.conf" "${pulse_dir}/20-airplay-surround-upmix.conf"
     log_ok "Rendered PipeWire routing (EQ=${EQ_ENABLED}, L-R filter-chain upmix)"
   else

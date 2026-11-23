@@ -328,13 +328,18 @@ class TestHTTPServerAndAPI(unittest.TestCase):
         saved = parse_shell_kv(self.tmp / "config" / "speakers.local")
         self.assertEqual(saved["SPEAKER_FC_MAC"], "AA:BB:CC:DD:EE:09")
 
-        # Auto Boom 2 EQ toggle persists cleanly
+        # Auto Boom 2 EQ toggle & Cinema 3D upmix mode persist cleanly
         code, res, _ = self._req("/api/settings", method="POST", body={"eq": {"auto_boom": False}})
         self.assertEqual(code, 200)
         self.assertFalse(res["settings"]["eq"]["auto_boom"])
         code, res, _ = self._req("/api/settings", method="POST", body={"eq": {"auto_boom": True}})
         self.assertEqual(code, 200)
         self.assertTrue(res["settings"]["eq"]["auto_boom"])
+        code, res, _ = self._req("/api/settings", method="POST", body={"upmix_mode": "cinema_3d"})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["settings"]["upmix_mode"], "cinema_3d")
+        self.assertIn("--render-pipewire", res["applied_flags"])
+        self.assertIn("--render-shairport", res["applied_flags"])
 
 
 if __name__ == "__main__":
