@@ -178,8 +178,24 @@ if [[ "${EQ_AUTO_BOOM:-1}" == "1" && -n "${SPEAKER_FC_MAC:-}" ]]; then
   fi
 fi
 
+# Self-heal adapter RF tuning if a reboot, USB hiccup, or new ACL connection left SNIFF/PERIPHERAL active
+NEED_TUNE=0
 if [[ $RECONNECTED -gt 0 ]]; then
+  NEED_TUNE=1
+else
+  CUR_HANDLES="$(for a in hci0 hci1; do [[ -e "/sys/class/bluetooth/$a" ]] && hcitool -i "$a" con 2>/dev/null | awk -v a="$a" '/handle/ {for(i=1;i<=NF;i++) if($i=="handle") print a":"$(i+1)}'; done | sort | tr '\n' ' ')"
+  PREV_HANDLES="$(cat "${STATE_RUNTIME_DIR}/bt_tuned_handles" 2>/dev/null || true)"
+  if [[ "$CUR_HANDLES" != "$PREV_HANDLES" ]]; then
+    NEED_TUNE=1
+  elif hciconfig -a 2>/dev/null | grep -qE 'Link policy:.*(SNIFF|RSWITCH)|Link mode:.*PERIPHERAL'; then
+    NEED_TUNE=1
+  fi
+fi
+
+if [[ $NEED_TUNE -eq 1 ]]; then
   "${REPO_DIR}/scripts/bt-adapter-tune.sh" >/dev/null 2>&1 || true
+  CUR_HANDLES="$(for a in hci0 hci1; do [[ -e "/sys/class/bluetooth/$a" ]] && hcitool -i "$a" con 2>/dev/null | awk -v a="$a" '/handle/ {for(i=1;i<=NF;i++) if($i=="handle") print a":"$(i+1)}'; done | sort | tr '\n' ' ')"
+  printf '%s' "$CUR_HANDLES" > "${STATE_RUNTIME_DIR}/bt_tuned_handles" 2>/dev/null || true
 fi
 
 if [[ $EQ_CHANGED -eq 1 ]]; then

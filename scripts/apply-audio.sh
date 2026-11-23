@@ -439,10 +439,10 @@ EOF
           # Front stereo stage: locked phantom center in 4.0 Quad, wider stage when physical center (FC) is active
           { type = builtin name = front_fl   label = mixer       control = { "Gain 1" = ${front_main} "Gain 2" = ${front_cross} } }
           { type = builtin name = front_fr   label = mixer       control = { "Gain 1" = ${front_cross} "Gain 2" = ${front_main} } }
-          # Side-dominant surround extraction (0.72*L - 0.28*R): full 1.0 stereo surround separation while keeping
-          # a gentle -7 dB rear fill on mono/centered dialogue so KALLSUP Class-D rear amps never fall asleep!
-          { type = builtin name = diff_rl    label = mixer       control = { "Gain 1" = 0.72 "Gain 2" = -0.28 } }
-          { type = builtin name = diff_rr    label = mixer       control = { "Gain 1" = -0.28 "Gain 2" = 0.72 } }
+          # Side-dominant surround extraction (0.68*L - 0.32*R): full 1.0 stereo surround separation (+8.9 dB side
+          # vs center ratio keeps dialogue locked up front) while keeping KALLSUP Class-D rear amps comfortably awake!
+          { type = builtin name = diff_rl    label = mixer       control = { "Gain 1" = 0.68 "Gain 2" = -0.32 } }
+          { type = builtin name = diff_rr    label = mixer       control = { "Gain 1" = -0.32 "Gain 2" = 0.68 } }
           # Cinema rear spectral contour hides rear box localization & keeps vocals anchored up front
           { type = builtin name = rear_hp_rl label = bq_highpass control = { "Freq" = ${rear_hp_hz} "Q" = 0.707 } }
           { type = builtin name = rear_hp_rr label = bq_highpass control = { "Freq" = ${rear_hp_hz} "Q" = 0.707 } }
@@ -755,6 +755,7 @@ general = {
   name = "${AIRPLAY_NAME}";
   output_backend = "${backend}";
   audio_backend_latency_offset_in_seconds = ${offset_sec};
+  drift_tolerance_in_seconds = 0.004;
   interpolation = "soxr";
   volume_range_db = 60;
 };
@@ -822,6 +823,11 @@ apply_live() {
     for tid in $(ps -eLo tid,comm 2>/dev/null | awk '/data-loop\.0/{print $1}'); do
       sudo -n chrt -r -p 50 "$tid" >/dev/null 2>&1 || true
     done
+  fi
+
+  # Ensure both Bluetooth adapters (hci0 + hci1) have SNIFF/RSWITCH disabled, AFH split, and CPU performance governor
+  if [[ -x "${REPO_DIR}/scripts/bt-adapter-tune.sh" ]] && hciconfig -a 2>/dev/null | grep -qE 'Link policy:.*(SNIFF|RSWITCH)|Link mode:.*PERIPHERAL'; then
+    "${REPO_DIR}/scripts/bt-adapter-tune.sh" >/dev/null 2>&1 || true
   fi
 
   # Single-pass Python live applier: ONE pw-dump + parallel wpctl/pw-cli calls (~60 ms instead of ~1.8 s!)
