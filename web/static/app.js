@@ -650,7 +650,7 @@
     btn.disabled = true;
     btn.textContent = "Listening...";
     if (badgeEl) badgeEl.textContent = "Calibrating";
-    if (statusEl) statusEl.textContent = "Hold your phone still at the listening spot — playing 5 short calibration chirps...";
+    if (statusEl) statusEl.textContent = "Hold your phone still at the listening spot — waking speakers and playing 5 chirps...";
 
     let stream = null;
     let audioCtx = null;
@@ -660,20 +660,26 @@
       });
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       audioCtx = new AudioCtx();
+      if (audioCtx.state === "suspended") await audioCtx.resume();
       const sampleRate = audioCtx.sampleRate || 48000;
       const source = audioCtx.createMediaStreamSource(stream);
       const proc = audioCtx.createScriptProcessor(4096, 1, 1);
+      const zeroGain = audioCtx.createGain();
+      zeroGain.gain.value = 0;
       const chunks = [];
       proc.onaudioprocess = (ev) => {
         chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
       };
       source.connect(proc);
-      proc.connect(audioCtx.destination);
+      proc.connect(zeroGain);
+      zeroGain.connect(audioCtx.destination);
 
-      // Start 5-chirp probe on Pi while recording 6.4s from phone mic (covers startup + 5.1s probe + BT latency)
+      // Let iOS mic stream settle briefly before firing the Pi's 5-chirp probe
+      await new Promise((resolve) => setTimeout(resolve, 300));
       await api("/api/sync/chirp", { method: "POST", body: JSON.stringify({}) });
-      await new Promise((resolve) => setTimeout(resolve, 6400));
+      await new Promise((resolve) => setTimeout(resolve, 6900));
 
+      zeroGain.disconnect();
       proc.disconnect();
       source.disconnect();
       stream.getTracks().forEach((t) => t.stop());

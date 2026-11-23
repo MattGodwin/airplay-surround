@@ -202,7 +202,7 @@ class SurroundRequestHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
 
         try:
-            max_len = 2_500_000 if path == "/api/sync/analyze" else 65536
+            max_len = 3_500_000 if path == "/api/sync/analyze" else 65536
             body = self._read_json_body(max_bytes=max_len)
         except Exception as exc:
             self._send_json({"ok": False, "error": f"Invalid JSON: {exc}"}, HTTPStatus.BAD_REQUEST)

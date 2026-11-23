@@ -74,8 +74,12 @@ import array, math, sys, wave
 path, base_freq, count = sys.argv[1], float(sys.argv[2]), int(sys.argv[3])
 sr = 48000
 buf = array.array("h")
-# Short warm-up silence so A2DP SBC stream wakes before the first note
-buf.extend([0] * int(sr * 0.18))
+# Soft 220 Hz amp wake-up pre-tone (320 ms) so sleeping KALLSUP Class-D amps unmute cleanly before the first chime
+wake_n = int(sr * 0.32)
+for i in range(wake_n):
+    env = min(1.0, i / (sr * 0.03)) * min(1.0, (wake_n - i) / (sr * 0.03))
+    buf.append(int(2600 * env * math.sin(2.0 * math.pi * 220.0 * i / sr)))
+buf.extend([0] * int(sr * 0.04))
 for b in range(count):
     f = base_freq * (1.25 if (b % 2 == 1 and count == 2) else 1.0)
     n = int(sr * 0.22)
