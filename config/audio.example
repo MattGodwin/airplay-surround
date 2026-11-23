@@ -62,10 +62,13 @@ EQ_BAND_8000_DB="3.0"
 
 # Bluetooth / PipeWire stability profile: "low_latency" | "balanced" | "high_stability"
 STABILITY_PROFILE="balanced"
-PW_CLOCK_QUANTUM="1024"
+PW_CLOCK_QUANTUM="512"
 PW_CLOCK_MIN_QUANTUM="512"
-PW_CLOCK_MAX_QUANTUM="2048"
+PW_CLOCK_MAX_QUANTUM="512"
 BT_HEADROOM_SAMPLES="2048"
+
+# Auto-disconnect Bluetooth speakers after N minutes of silence so battery speakers can power down (0 = disabled)
+IDLE_DISCONNECT_MIN="5"
 
 # Room layout dimensions (metres) used for the PWA room visualizer & distance reference
 ROOM_WIDTH_M="3.6"

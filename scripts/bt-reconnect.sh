@@ -23,8 +23,16 @@ if [[ "${1:-}" == "--force" ]]; then
   FORCE_NOW=1
 fi
 
-# Never reconnect speakers while the system is turned off (standby)
+# Never reconnect speakers while the system is turned off (standby) or auto-disconnected from silence
 if is_standby; then
+  exit 0
+fi
+
+IDLE_SLEEP_FLAG="${STATE_RUNTIME_DIR}/idle_sleep.flag"
+if [[ -f "$IDLE_SLEEP_FLAG" ]]; then
+  if [[ $FORCE_NOW -eq 1 ]]; then
+    exec "${REPO_DIR}/scripts/power.sh" on
+  fi
   exit 0
 fi
 
@@ -228,4 +236,95 @@ elif [[ $RECONNECTED -gt 0 ]]; then
   # with zero audio gap on other speakers and zero clock-phase re-randomization.
   sleep 1
   "${REPO_DIR}/scripts/apply-audio.sh" --apply-live >/dev/null 2>&1 || true
+fi
+
+# Silence auto-disconnect (default 5 min): disconnect Bluetooth speakers when no real audio has
+# played for IDLE_DISCONNECT_MIN minutes so IKEA KALLSUP speakers can run their built-in auto-power-off.
+IDLE_MIN="${IDLE_DISCONNECT_MIN:-5}"
+if [[ "$IDLE_MIN" =~ ^[0-9]+$ ]] && (( IDLE_MIN > 0 )); then
+  LAST_AUDIO_FILE="${STATE_RUNTIME_DIR}/last_audio.ts"
+  ANY_CONNECTED=0
+  for ch in FL FR RL RR FC; do
+    mac_var="SPEAKER_${ch}_MAC"
+    adp_var="SPEAKER_${ch}_ADAPTER"
+    mac="${!mac_var:-}"
+    adapter="${!adp_var:-hci0}"
+    [[ -n "$mac" ]] || continue
+    if bt_device_info "${mac^^}" "$adapter" 2>/dev/null | grep -q 'Connected: yes'; then
+      ANY_CONNECTED=1
+      break
+    fi
+  done
+
+  if (( ANY_CONNECTED == 1 )); then
+    AUDIO_LIVE="$(python3 - "${STATE_RUNTIME_DIR}" <<'PY'
+import json, os, select, struct, subprocess, sys, time
+
+state_dir = sys.argv[1]
+# 1. Check demo / sync clicks
+for fn in ("demo.json", "sync-clicks.json"):
+    fp = os.path.join(state_dir, fn)
+    if os.path.isfile(fp):
+        try:
+            pid = int(json.loads(open(fp).read()).get("pid", 0))
+            if pid > 1:
+                os.kill(pid, 0)
+                print("1")
+                sys.exit(0)
+        except Exception:
+            pass
+
+# 2. Sample 160 ms of quad_sink (4ch S16LE @ 48kHz) — catches BOTH AirPlay-idle AND AirPlay-paused zeros!
+# Peak > 16 (~ -66 dBFS) counts as real audio so quiet movie scenes never falsely trigger silence.
+try:
+    proc = subprocess.Popen(
+        ["pw-record", "--target", "quad_sink", "--rate", "48000", "--channels", "4", "--format", "s16", "-"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    need = int(48000 * 0.16) * 4 * 2
+    buf = b""
+    t0 = time.time()
+    try:
+        while len(buf) < need and time.time() - t0 < 0.7:
+            r, _, _ = select.select([proc.stdout], [], [], 0.2)
+            if r:
+                chunk = proc.stdout.read(min(16384, need - len(buf)))
+                if not chunk:
+                    break
+                buf += chunk
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=1)
+        except Exception:
+            proc.kill()
+    n = len(buf) // 2
+    if n > 0:
+        samples = struct.unpack(f"<{n}h", buf[: n * 2])
+        peak = max(abs(min(samples)), abs(max(samples)))
+        if peak > 16:
+            print("1")
+            sys.exit(0)
+except Exception:
+    # Fail safe: if pw-record is unavailable, treat active AirPlay as live audio
+    ap_file = os.path.join(state_dir, "airplay.state")
+    if os.path.isfile(ap_file) and open(ap_file).read().strip().startswith("active"):
+        print("1")
+        sys.exit(0)
+
+print("0")
+PY
+)"
+    if [[ "$AUDIO_LIVE" == "1" || ! -f "$LAST_AUDIO_FILE" || $RECONNECTED -gt 0 ]]; then
+      printf '%s\n' "$NOW_TS" > "$LAST_AUDIO_FILE" 2>/dev/null || true
+    else
+      LAST_TS="$(cat "$LAST_AUDIO_FILE" 2>/dev/null || echo "$NOW_TS")"
+      IDLE_LIMIT_SEC=$(( IDLE_MIN * 60 ))
+      if (( NOW_TS - LAST_TS >= IDLE_LIMIT_SEC )); then
+        log_info "No audio for ${IDLE_MIN} min (${IDLE_LIMIT_SEC}s) — auto-disconnecting speakers..."
+        exec 9>&-
+        exec "${REPO_DIR}/scripts/power.sh" idle-sleep
+      fi
+    fi
+  fi
 fi

@@ -1100,7 +1100,7 @@
   function renderPower(power) {
     if (power) powerState = { ...powerState, ...power };
     const st = powerState.state || "on";
-    const isOff = st === "standby";
+    const isOff = st === "standby" || st === "idle_sleep";
     const isBusy = st === "waking" || st === "shutdown" || st === "rebooting" || (isOff && powerState.phase && powerState.phase !== "idle" && powerState.phase !== "ready");
 
     const pBtn = $("power-btn");
@@ -1108,7 +1108,7 @@
       pBtn.classList.toggle("is-on", st === "on" && !isBusy);
       pBtn.classList.toggle("is-standby", isOff);
       pBtn.classList.toggle("is-busy", isBusy);
-      pBtn.title = isOff ? "System is off — tap to turn on" : "Turn system off or shut down";
+      pBtn.title = isOff ? "Speakers disconnected — tap to turn on" : "Turn system off or shut down";
     }
 
     const banner = $("standby-card");
@@ -1118,13 +1118,14 @@
       if (showBanner) {
         const titles = {
           standby: "System Off",
+          idle_sleep: "Speakers Disconnected (Idle)",
           waking: "Turning System On...",
           shutdown: "Shutting Down Pi...",
           rebooting: "Rebooting Pi...",
         };
         $("standby-title").textContent = titles[st] || "System Off";
-        $("standby-phase").textContent = isBusy ? `${powerState.progress || 0}%` : "Standby";
-        $("standby-detail").textContent = powerState.detail || "All speakers are disconnected so they can power down. AirPlay is paused.";
+        $("standby-phase").textContent = isBusy ? `${powerState.progress || 0}%` : (st === "idle_sleep" ? "Idle Sleep" : "Standby");
+        $("standby-detail").textContent = powerState.detail || "All speakers are disconnected so they can power down.";
         const progWrap = $("standby-progress-wrap");
         const progFill = $("standby-progress-fill");
         if (progWrap && progFill) {
@@ -1134,15 +1135,15 @@
         const wakeBtn = $("standby-wake-btn");
         if (wakeBtn) {
           wakeBtn.disabled = isBusy;
-          wakeBtn.textContent = st === "waking" ? "Turning On..." : "Turn On System";
+          wakeBtn.textContent = st === "waking" ? "Turning On..." : (st === "idle_sleep" ? "Reconnect Speakers" : "Turn On System");
         }
       }
     }
 
-    if ($("sheet-standby-btn")) $("sheet-standby-btn").classList.toggle("hidden", isOff);
+    if ($("sheet-standby-btn")) $("sheet-standby-btn").classList.toggle("hidden", st === "standby");
     if ($("sheet-wake-btn")) $("sheet-wake-btn").classList.toggle("hidden", !isOff);
     if ($("sys-standby-btn")) {
-      $("sys-standby-btn").textContent = isOff ? "Turn On System" : "Turn Off Speakers (Standby)";
+      $("sys-standby-btn").textContent = isOff ? "Turn On / Reconnect Speakers" : "Turn Off Speakers (Standby)";
     }
 
     // Poll faster during active power transitions so progress feels snappy
@@ -1330,6 +1331,14 @@
       stabGrid.appendChild(b);
     });
     $("stability-desc").textContent = profiles[s.stability_profile]?.description || "";
+
+    const idleMin = Number(s.idle_disconnect_min ?? 5);
+    if ($("idle-disconnect-label")) {
+      $("idle-disconnect-label").textContent = idleMin > 0 ? `${idleMin} min silence` : "Disabled";
+    }
+    document.querySelectorAll("[data-idle-min]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.idleMin) === idleMin);
+    });
 
     if (!skipSliders && !eqDirty) {
       const eff = s.eq.active_mode === "boom" && s.eq.effective ? s.eq.effective : s.eq;
@@ -1810,9 +1819,17 @@
     if ($("standby-wake-btn")) $("standby-wake-btn").addEventListener("click", () => triggerPower("on"));
     if ($("sys-standby-btn")) {
       $("sys-standby-btn").addEventListener("click", () => {
-        triggerPower(powerState.state === "standby" ? "on" : "standby");
+        triggerPower((powerState.state === "standby" || powerState.state === "idle_sleep") ? "on" : "standby");
       });
     }
+    document.querySelectorAll("[data-idle-min]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mins = Number(btn.dataset.idleMin);
+        document.querySelectorAll("[data-idle-min]").forEach((b) => b.classList.toggle("active", b === btn));
+        if ($("idle-disconnect-label")) $("idle-disconnect-label").textContent = mins > 0 ? `${mins} min silence` : "Disabled";
+        saveSettings({ idle_disconnect_min: mins }, mins > 0 ? `Auto-disconnect: ${mins} min` : "Auto-disconnect off");
+      });
+    });
     if ($("sheet-reboot-btn")) {
       $("sheet-reboot-btn").addEventListener("click", (e) => {
         twoTapConfirm(e.currentTarget, "Tap again to Restart Pi", () => triggerPower("reboot"));

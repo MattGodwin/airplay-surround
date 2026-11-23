@@ -427,6 +427,14 @@ class TestHTTPServerAndAPI(unittest.TestCase):
             sync_mod.analyze_phone_recording(rec_miss.tobytes(), sr, list(sync_mod.CHIRP_ORDER))
         self.assertIn("FC", str(ctx.exception))
 
+        # Silence auto-disconnect setting validation & persistence
+        code, res, _ = self._req("/api/settings", method="POST", body={"idle_disconnect_min": 5})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["settings"]["idle_disconnect_min"], 5)
+        code, err, _ = self._req("/api/settings", method="POST", body={"idle_disconnect_min": 999})
+        self.assertEqual(code, 400)
+        self.assertFalse(err["ok"])
+
         # Power Standby / Wake API + Standby playback refusal + CSRF Content-Type guard (H3)
         code, res, _ = self._req("/api/power", method="POST", body={"mode": "standby"})
         self.assertEqual(code, 200)

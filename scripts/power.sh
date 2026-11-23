@@ -21,6 +21,8 @@ load_configs
 
 mkdir -p "$STATE_PERSIST_DIR" "$STATE_RUNTIME_DIR" 2>/dev/null || true
 PHASE_FILE="${STATE_RUNTIME_DIR}/power-phase.json"
+IDLE_SLEEP_FLAG="${STATE_RUNTIME_DIR}/idle_sleep.flag"
+LAST_AUDIO_FILE="${STATE_RUNTIME_DIR}/last_audio.ts"
 LOCK_FILE="/run/user/$(id -u)/airplay-surround-bt-reconnect.lock"
 
 write_phase() {
@@ -91,6 +93,7 @@ sys.exit(1)
 
 do_standby() {
   local reason="${1:-Standby}"
+  rm -f "$IDLE_SLEEP_FLAG" 2>/dev/null || true
   printf 'standby\n' > "$POWER_STATE_FILE"
   write_phase "standby" "stopping" 20 "${reason}: stopping playback..."
 
@@ -105,7 +108,7 @@ do_standby() {
   systemctl --user stop airplay-surround-shairport.service >/dev/null 2>&1 || true
   printf 'idle %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${STATE_RUNTIME_DIR}/airplay.state" 2>/dev/null || true
 
-  # Disconnect all 5 Bluetooth speakers so they enter auto-sleep / power off
+  # Disconnect all Bluetooth speakers so they enter auto-sleep / power off
   write_phase "standby" "disconnecting" 70 "${reason}: disconnecting speakers..."
   disconnect_all_speakers
   sleep 0.5
@@ -117,6 +120,24 @@ do_standby() {
 
   write_phase "standby" "idle" 100 "System off — speakers disconnected"
   log_ok "System is now in standby (all speakers disconnected, AirPlay stopped)."
+}
+
+do_idle_sleep() {
+  local mins="${IDLE_DISCONNECT_MIN:-5}"
+  printf '%s\n' "$(date +%s)" > "$IDLE_SLEEP_FLAG"
+  write_phase "idle_sleep" "disconnecting" 50 "No audio for ${mins} min — disconnecting speakers..."
+
+  fade_and_mute_quad
+  disconnect_all_speakers
+  sleep 0.5
+
+  # Power off BT radios so speakers cannot self-reconnect and can complete their built-in auto-power-off timer.
+  # AirPlay stays advertised so starting playback auto-wakes the speakers!
+  set_adapter_power hci0 false
+  set_adapter_power hci1 false
+
+  write_phase "idle_sleep" "idle" 100 "Disconnected after ${mins} min of silence — start AirPlay or tap Turn On to reconnect"
+  log_ok "Auto-disconnected speakers after ${mins} min of silence (AirPlay stays ready to auto-wake)."
 }
 
 connect_adapter_speakers() {
@@ -137,6 +158,8 @@ connect_adapter_speakers() {
 }
 
 do_on() {
+  rm -f "$IDLE_SLEEP_FLAG" 2>/dev/null || true
+  printf '%s\n' "$(date +%s)" > "$LAST_AUDIO_FILE" 2>/dev/null || true
   printf 'on\n' > "$POWER_STATE_FILE"
   # Clear exponential reconnect backoffs so all speakers reconnect promptly
   rm -f "${STATE_RUNTIME_DIR}"/backoff.* 2>/dev/null || true
@@ -188,6 +211,9 @@ flock -w 20 9 || true
 case "$CMD" in
   standby)
     do_standby "Turning off"
+    ;;
+  idle-sleep)
+    do_idle_sleep
     ;;
   on|wake)
     do_on

@@ -583,6 +583,8 @@ class SurroundBackend:
                     persisted = "standby"
         except Exception:
             pass
+        if persisted == "on" and (self.runtime_dir / "idle_sleep.flag").is_file():
+            persisted = "idle_sleep"
         phase_file = self.runtime_dir / "power-phase.json"
         if phase_file.is_file():
             try:
@@ -590,8 +592,8 @@ class SurroundBackend:
                 age = time.time() - float(data.get("updated_at", 0))
                 st = str(data.get("state", persisted))
                 # If a transition phase is recent (< 45s), report live progress; otherwise settle to persisted state
-                if age < 45.0 and st in ("waking", "standby", "shutdown", "rebooting", "on"):
-                    if st in ("on", "standby"):
+                if age < 45.0 and st in ("waking", "standby", "idle_sleep", "shutdown", "rebooting", "on"):
+                    if st in ("on", "standby", "idle_sleep"):
                         st = persisted
                     return {
                         "state": st,
@@ -603,9 +605,13 @@ class SurroundBackend:
                 pass
         return {
             "state": persisted,
-            "phase": "idle" if persisted == "standby" else "ready",
+            "phase": "idle" if persisted in ("standby", "idle_sleep") else "ready",
             "progress": 100,
-            "detail": "System off — speakers disconnected" if persisted == "standby" else "System on",
+            "detail": (
+                "Auto-disconnected after silence — start AirPlay or tap Turn On to reconnect"
+                if persisted == "idle_sleep"
+                else ("System off — speakers disconnected" if persisted == "standby" else "System on")
+            ),
         }
 
     def is_standby(self) -> bool:
@@ -687,6 +693,7 @@ class SurroundBackend:
             "fc_sub_db": round(float(cfg.get("FC_SUB_DB", "2.0")), 1),
             "fc_center_db": round(float(cfg.get("FC_CENTER_DB", "-5.0")), 1),
             "stability_profile": cfg.get("STABILITY_PROFILE", "balanced"),
+            "idle_disconnect_min": int(float(cfg.get("IDLE_DISCONNECT_MIN", "5"))),
             "eq": {
                 "enabled": cfg.get("EQ_ENABLED", "1") == "1",
                 "auto_boom": cfg.get("EQ_AUTO_BOOM", "1") == "1",
@@ -955,6 +962,17 @@ class SurroundBackend:
             updates["BT_HEADROOM_SAMPLES"] = str(spec["headroom"])
             need_pw_restart = True
 
+        if "idle_disconnect_min" in payload:
+            imin = int(round(float(payload["idle_disconnect_min"])))
+            if not (0 <= imin <= 120):
+                raise ValueError("idle_disconnect_min must be between 0 and 120")
+            updates["IDLE_DISCONNECT_MIN"] = str(imin)
+            try:
+                self.runtime_dir.mkdir(parents=True, exist_ok=True)
+                (self.runtime_dir / "last_audio.ts").write_text(f"{int(time.time())}\n", encoding="utf-8")
+            except Exception:
+                pass
+
         if "eq" in payload and isinstance(payload["eq"], dict):
             eq_in = payload["eq"]
             if "auto_boom" in eq_in:
@@ -1119,6 +1137,8 @@ class SurroundBackend:
         if action == "reconnect":
             if self.is_standby():
                 raise ValueError("System is off — tap Turn On first.")
+            if (self.runtime_dir / "idle_sleep.flag").is_file():
+                return self.set_power("on")
             self.invalidate_bt_cache()
             rc, out, err = self.runner([str(self.repo_dir / "scripts" / "bt-reconnect.sh"), "--force"])
             return {"ok": rc == 0, "action": action, "output": (out + err).strip()}

@@ -540,8 +540,17 @@
         <article class="card">
           <div class="card-head">
             <h2>System &amp; Power</h2>
+            <span class="meta-mono" id="idle-disconnect-label">5 min silence</span>
           </div>
-          <div class="two-col">
+          <p class="help-text">Auto-disconnect speakers on silence so IKEA KALLSUP battery speakers power down cleanly (AirPlay auto-wakes them).</p>
+          <div class="segmented" role="group" aria-label="Auto-disconnect after silence">
+            <button type="button" class="seg-btn" data-idle-min="0">Off</button>
+            <button type="button" class="seg-btn active" data-idle-min="5">5m</button>
+            <button type="button" class="seg-btn" data-idle-min="10">10m</button>
+            <button type="button" class="seg-btn" data-idle-min="15">15m</button>
+            <button type="button" class="seg-btn" data-idle-min="30">30m</button>
+          </div>
+          <div class="two-col mt-12">
             <button type="button" class="btn" data-action="reconnect">Reconnect BT</button>
             <button type="button" class="btn" data-action="restart_audio">Restart Audio</button>
           </div>
