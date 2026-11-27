@@ -749,10 +749,24 @@ render_shairport() {
     fi
   fi
 
+  # Pin a single persistent AirPlay 2 device ID (prefer wlan0/eth0 MAC) so switching interfaces or
+  # rebooting NEVER changes deviceid/pi/psi and creates duplicate ghost speakers on Apple TV!
+  local airplay_dev_id_line=""
+  local raw_mac=""
+  if [[ -r /sys/class/net/wlan0/address ]]; then
+    raw_mac="$(tr -d ':\n ' < /sys/class/net/wlan0/address | tr '[:lower:]' '[:upper:]')"
+  elif [[ -r /sys/class/net/eth0/address ]]; then
+    raw_mac="$(tr -d ':\n ' < /sys/class/net/eth0/address | tr '[:lower:]' '[:upper:]')"
+  fi
+  if [[ "$raw_mac" =~ ^[0-9A-F]{12}$ ]]; then
+    airplay_dev_id_line="  airplay_device_id = 0x${raw_mac}L;"
+  fi
+
   cat > "${sp_dir}/shairport-sync.conf" <<EOF
 // Managed by airplay-surround (scripts/apply-audio.sh)
 general = {
   name = "${AIRPLAY_NAME}";
+${airplay_dev_id_line}
   output_backend = "${backend}";
   audio_backend_latency_offset_in_seconds = ${offset_sec};
   drift_tolerance_in_seconds = 0.004;
