@@ -1,5 +1,6 @@
 # Machine-specific Bluetooth speaker mapping.
-# Copy to config/speakers.local (git-ignored) and fill in during Stage 1.
+# Copied to config/speakers.local (git-ignored) on first install; filled in by scripts/pair-speaker.sh or the web UI Pair tab.
+# With a USB Bluetooth dongle (strongly recommended for 4 speakers): FL/FR on hci0, RL/RR (and FC) on hci1.
 #
 # Format:
 #   SPEAKER_<CH>_MAC="AA:BB:CC:DD:EE:FF"
@@ -22,10 +23,10 @@ SPEAKER_RR_MAC=""
 SPEAKER_RR_NODE=""
 SPEAKER_RR_ADAPTER="hci0"
 
-# Optional Center Front / Sub speaker (e.g., Soundcore Boom 2)
+# Optional 5th centre/sub speaker; leave the MAC blank if unused
 SPEAKER_FC_MAC=""
 SPEAKER_FC_NODE=""
 SPEAKER_FC_ADAPTER="hci1"
 
-# Set to "1" if a second Bluetooth USB adapter (e.g. ASUS USB-BT400 / Realtek RTL8761B) is in use
+# Informational only: the adapter actually used is set per speaker above (SPEAKER_<CH>_ADAPTER)
 DUAL_ADAPTER="0"

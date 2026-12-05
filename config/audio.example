@@ -1,5 +1,6 @@
 # Machine-specific audio, upmix, EQ, and lip-sync settings.
-# Copy to config/audio.local (git-ignored). Managed by scripts/apply-audio.sh and the web UI.
+# Copied to config/audio.local (git-ignored) on first install; managed by scripts/apply-audio.sh and the web UI.
+# Recommended starting values per speaker model: see AGENTS.md section 6.
 
 # AirPlay 2 display name shown on Apple TV and iPhone
 AIRPLAY_NAME="Surround Speakers"
@@ -8,7 +9,7 @@ AIRPLAY_NAME="Surround Speakers"
 SHAIRPORT_BACKEND="pw"
 
 # Lip-sync offset in milliseconds (-300 to +300, negative = audio sent earlier to compensate for BT delay).
-# Default -200 ms (-0.20 s) is a reasonable starting point for SBC over Bluetooth; tuned in Stage 4.
+# Default -200 ms (-0.20 s) is a reasonable starting point for SBC over Bluetooth; tune by ear on the Apple TV (AGENTS.md Stage F).
 LIPSYNC_OFFSET_MS="-200"
 
 # Master volume percentage (0 to 100) and mute (0/1) applied to quad_sink
@@ -39,7 +40,7 @@ TRIM_RL_DB="0.0"
 TRIM_RR_DB="0.0"
 TRIM_FC_DB="0.0"
 
-# Optional Center Front / Sub (FC, e.g., Soundcore Boom 2) parallel 2-way LR4 DSP settings
+# Optional 5th centre/sub speaker (FC) 2-way LR4 crossover settings; ignored unless SPEAKER_FC_MAC is set
 # Modes: "center_sub" (LR4 sub + center voice), "sub_only" (pure LR4 sub), "center_only" (vocal center)
 FC_MODE="center_sub"
 FC_CROSSOVER_HZ="130"
@@ -47,7 +48,8 @@ FC_SUB_DB="2.0"
 FC_CENTER_DB="-5.0"
 
 # PipeWire 8-stage Biquad Parametric EQ + LR4 24 dB/oct HPF (tuned for IKEA KALLSUP 1.8" 3W mono cube speakers)
-# Presets: kallsup_cinema | kallsup_dialogue | kallsup_music | kallsup_night | kallsup_sub_ready | flat | custom
+# Presets: kallsup_cinema | kallsup_dialogue | kallsup_music | kallsup_night | flat | custom  (use "flat" for non-KALLSUP speakers)
+# EQ_AUTO_BOOM: legacy switch for automatic EQ changes when an FC speaker is connected; harmless without one
 EQ_ENABLED="1"
 EQ_AUTO_BOOM="1"
 EQ_PRESET="kallsup_cinema"

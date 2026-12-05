@@ -32,3 +32,6 @@ dist/
 Thumbs.db
 *.swp
 *.swo
+
+# Personal notes (never commit)
+*.local.md
